@@ -7,26 +7,29 @@ implement, since it feeds directly into the model.
 
 import matplotlib.pyplot as plt
 
-# TODO: 내가 구현
-# import torch
+import torch
+import math
 
 
-def sinusoidal_time_embedding(t, dim: int):
-    """Sinusoidal positional/time embedding, as in the Transformer /
-    DDPM papers:
-
-        PE(t, 2i)   = sin(t / 10000^(2i/dim))
-        PE(t, 2i+1) = cos(t / 10000^(2i/dim))
-
-    Args:
-        t: timestep indices. shape (batch,).
-        dim: embedding dimensionality (must be even). int, scalar.
-
-    Returns:
-        emb: time embeddings. shape (batch, dim).
+def sinusoidal_time_embedding(t, dim):
     """
-    # TODO: 내가 구현
-    raise NotImplementedError
+    Args:
+        t: timestep indices. shape (batch,), 정수 텐서
+        dim: 임베딩 차원 d (짝수로 가정)
+    Returns:
+        emb: shape (batch, dim)
+    """
+    half = dim // 2                              # d/2, sin·cos 각각 채울 개수
+         # 1) 주파수 만들기: exp(-2i/d · log10000), i=0..half-1
+    i = torch.arange(half)                       # (half,)  [0,1,...,half-1]
+    freqs = torch.exp(-(2 * i / dim) * math.log(10000))   # (half,)
+    #    ↑ 각 i의 주파수. i 커질수록 freq 작아짐(느린 진동)
+        # 2) t와 freq 곱해서 각도 만들기 (broadcasting)
+    angles = t[:, None] * freqs[None, :]         # (batch,1)*(1,half) → (batch, half)
+        # 3) sin, cos 적용 후 이어붙이기
+    emb = torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (batch, dim)
+    return emb
+
 
 
 def plot_2d_scatter(samples, title: str = "", ax=None, **scatter_kwargs):
