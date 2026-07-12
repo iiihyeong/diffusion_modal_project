@@ -3,12 +3,11 @@ process q(x_t | x_0).
 
 Reference: Ho et al. 2020, Section 2 / Eq. (4).
 """
-
-# TODO: 내가 구현
-# import torch
+import torch
 
 
-def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4, beta_end: float = 0.02):
+def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4, 
+                         beta_end: float = 0.02):
     """Linear schedule for β_t as used in the original DDPM paper.
 
     Args:
@@ -19,7 +18,9 @@ def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4, beta_end: flo
     Returns:
         betas: 1-D tensor of shape (timesteps,), β_1..β_T.
     """
-    raise NotImplementedError
+
+    betas = torch.linspace(beta_start, beta_end, timesteps)
+    return betas
 
 
 class NoiseSchedule:
@@ -36,7 +37,8 @@ class NoiseSchedule:
         posterior_variance: β̃_t = β_t * (1-ᾱ_{t-1}) / (1-ᾱ_t)
     """
 
-    def __init__(self, timesteps: int, beta_start: float = 1e-4, beta_end: float = 0.02):
+    def __init__(self, timesteps: int, beta_start: float = 1e-4, 
+                 beta_end: float = 0.02):
         """
         Args:
             timesteps: total number of diffusion steps T. int, scalar.
@@ -44,7 +46,12 @@ class NoiseSchedule:
             beta_end: β_T. scalar.
         """
         # TODO: 내가 구현
-        raise NotImplementedError
+        
+        self.betas = linear_beta_schedule(timesteps, beta_start, beta_end)
+        self.alphas = 1 - self.betas
+        self.alphas_cumprod = torch.cumprod(self.alphas, dim = 0)
+        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
+        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1-self.alphas_cumprod)
 
     def q_sample(self, x0, t, noise=None):
         """Closed-form sample from q(x_t | x_0):
@@ -60,4 +67,7 @@ class NoiseSchedule:
             x_t: noised samples at timestep t. shape (batch, *data_dims).
         """
         # TODO: 내가 구현
-        raise NotImplementedError
+        if noise is None: noise = torch.randn_like(x0)
+        sqrt_ab = self.sqrt_alphas_cumprod[t].unsqueeze(-1)        
+        sqrt_1mab = self.sqrt_one_minus_alphas_cumprod[t].unsqueeze(-1)
+        return sqrt_ab * x0 + sqrt_1mab * noise
