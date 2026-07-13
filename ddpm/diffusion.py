@@ -4,8 +4,8 @@ Reference: Ho et al. 2020, Algorithms 1 & 2.
 """
 
 # TODO: 내가 구현
-# import torch
-# from ddpm.schedule import NoiseSchedule
+import torch
+from ddpm.schedule import NoiseSchedule
 
 
 def training_loss(model, schedule, x0, t=None, noise=None):
@@ -29,8 +29,15 @@ def training_loss(model, schedule, x0, t=None, noise=None):
         loss: scalar tensor, mean squared error between true and predicted
             noise over the batch.
     """
-    # TODO: 내가 구현
-    raise NotImplementedError
+    T = schedule.timesteps          # 스케줄에 timesteps 속성이 있는지 확인 (없으면 len(schedule.betas))
+    if t is None:
+        t = torch.randint(0, T, (x0.shape[0],))   # (batch,) 랜덤 timestep
+    if noise is None:
+        noise = torch.randn_like(x0)              # (batch, *) 랜덤 노이즈
+    x_t = schedule.q_sample(x0, t, noise)
+    eps_pred = model(x_t, t)
+    loss = ((noise - eps_pred) ** 2).mean()
+    return loss
 
 
 def p_sample(model, schedule, x_t, t):
@@ -52,10 +59,22 @@ def p_sample(model, schedule, x_t, t):
     Returns:
         x_prev: samples at timestep t-1. shape (batch, *data_dims).
     """
-    # TODO: 내가 구현
-    raise NotImplementedError
+    eps = model(x_t, t)                      # (batch, 2)
+    coef1 = schedule.sqrt_recip_alphas[t].unsqueeze(-1)                    # ① 1/√α_t
+    coef2 = (schedule.betas[t] / schedule.sqrt_one_minus_alphas_cumprod[t]).unsqueeze(-1)  # ②
+    mean = coef1 * (x_t - coef2 * eps)       # (A) 노이즈 걷어낸 평균
+
+    if (t > 0).all():                        # 아직 마지막 스텝 아니면
+        z = torch.randn_like(x_t)
+        sigma = torch.sqrt(schedule.posterior_variance[t]).unsqueeze(-1)   # ③ σ_t
+        x_prev = mean + sigma * z
+    else:                                    # 마지막 스텝: 노이즈 없이 평균 그대로
+        x_prev = mean
+    return x_prev
 
 
+
+@torch.no_grad()
 def p_sample_loop(model, schedule, shape):
     """Full reverse-process sampling loop (Algorithm 2): start from pure
     noise x_T ~ N(0, I) and iteratively denoise down to x_0.
@@ -71,5 +90,12 @@ def p_sample_loop(model, schedule, shape):
         (optionally) trajectory: list/stack of intermediate x_t for
             visualization, if implemented.
     """
-    # TODO: 내가 구현
-    raise NotImplementedError
+    x = torch.randn(shape)
+    
+    trajectory = [x]                    # 시각화용으로 중간 상태 저장 
+    for i in reversed(range(schedule.timesteps)):   # T-1, T-2, ..., 1, 0
+        t = torch.full((shape[0],), i, dtype=torch.long)   # 배치 전체를 같은 t로
+        x = p_sample(model, schedule, x, t)             # 한 스텝 denoise
+        trajectory.append(x)
+
+    return x, trajectory                # 최종 x_0 + 궤적

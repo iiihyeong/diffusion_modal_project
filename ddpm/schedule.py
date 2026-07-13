@@ -46,12 +46,25 @@ class NoiseSchedule:
             beta_end: β_T. scalar.
         """
         # TODO: 내가 구현
-        
+        self.timesteps = timesteps
         self.betas = linear_beta_schedule(timesteps, beta_start, beta_end)
         self.alphas = 1 - self.betas
         self.alphas_cumprod = torch.cumprod(self.alphas, dim = 0)
         self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
         self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1-self.alphas_cumprod)
+
+        # ── reverse(p_sample)용 값들 ──
+        # ᾱ_{t-1}: ᾱ_t를 한 칸 밀고 맨 앞을 1로 (ᾱ_0 := 1)
+        self.alphas_cumprod_prev = torch.cat([
+            torch.tensor([1.0]),
+            self.alphas_cumprod[:-1]
+        ])
+        # ① 1/√α_t
+        self.sqrt_recip_alphas = 1.0 / torch.sqrt(self.alphas)
+        # ② β_t / √(1-ᾱ_t)
+        self.betas_over_sqrt_one_minus = self.betas / self.sqrt_one_minus_alphas_cumprod
+        # ③ posterior variance β̃_t = (1-ᾱ_{t-1})/(1-ᾱ_t) · β_t
+        self.posterior_variance = self.betas * (1.0 - self.alphas_cumprod_prev) / (1.0 - self.alphas_cumprod)
 
     def q_sample(self, x0, t, noise=None):
         """Closed-form sample from q(x_t | x_0):

@@ -8,12 +8,12 @@ Usage:
 import argparse
 
 # TODO: 내가 구현
-# import torch
-# from data.toy import get_toy_distribution
-# from ddpm.schedule import NoiseSchedule
-# from ddpm.model import MLPDenoiser
-# from ddpm.diffusion import p_sample_loop
-# from ddpm.utils import plot_2d_scatter, plot_trajectory_grid
+import torch
+from data.toy import get_toy_distribution
+from ddpm.schedule import NoiseSchedule
+from ddpm.model import MLPDenoiser
+from ddpm.diffusion import p_sample_loop
+from ddpm.utils import plot_2d_scatter, plot_trajectory_grid
 
 
 def parse_args():
@@ -47,13 +47,31 @@ def main():
     args = parse_args()
 
     # TODO: 내가 구현
-    # 1. seed everything
-    # 2. build schedule: ddpm.schedule.NoiseSchedule(...)
-    # 3. build model: ddpm.model.MLPDenoiser(...), load state dict from args.ckpt
-    # 4. sample: ddpm.diffusion.p_sample_loop(...)
-    # 5. compare against data.toy.get_toy_distribution(args.dist, ...)
-    # 6. save plots (ddpm.utils.plot_2d_scatter / plot_trajectory_grid) to args.out_dir
-    raise NotImplementedError
+    torch.manual_seed(args.seed)
+
+    schedule = NoiseSchedule(timesteps=args.timesteps)
+
+    model = MLPDenoiser()                              # 학습 때랑 같은 구조로 빈 모델 생성
+    model.load_state_dict(torch.load(args.ckpt))       # 저장한 가중치 불러오기
+    model.eval()                                       # 평가 모드로 전환
+
+    x_gen, trajectory = p_sample_loop(model, schedule, shape=(args.n_samples, 2))
+
+    x_real = get_toy_distribution(args.dist, args.n_samples)
+    x_real = torch.as_tensor(x_real, dtype=torch.float32)
+
+    import matplotlib.pyplot as plt
+
+    # (a) 생성 샘플 vs 원본 나란히
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+    axes[0].scatter(x_real[:, 0], x_real[:, 1], s=3, alpha=0.5)
+    axes[0].set_title("real")
+    axes[0].set_aspect("equal")
+    axes[1].scatter(x_gen[:, 0], x_gen[:, 1], s=3, alpha=0.5)
+    axes[1].set_title("generated")
+    axes[1].set_aspect("equal")
+    plt.savefig(f"{args.out_dir}/samples.png")
+    plt.close()
 
 
 if __name__ == "__main__":
