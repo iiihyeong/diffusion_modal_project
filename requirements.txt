@@ -2,5 +2,6 @@ torch
 numpy
 matplotlib
 scikit-learn
+scipy
 imageio
 tqdm
