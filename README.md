@@ -63,6 +63,8 @@ diffusion_modal_project/
 │   ├── sample_toy.py            # week-1 DDPM ancestral sampling + visualization
 │   ├── regression_test.py       # DDPM<->DDIM(eta=1,S=T) correctness regression test
 │   ├── schedule_sanity.py       # linear vs cosine alpha_bar/beta sanity check
+│   ├── metrics_sanity.py        # FID pipeline sanity checks (identity/floor/analytic shift)
+│   ├── mode_collapse_check.py   # frechet vs energy/MMD sensitivity to mode collapse
 │   ├── exp_steps.py             # step count x eta x tau grid, with error bars
 │   ├── exp_schedule.py          # linear vs cosine, seed-repeated
 │   └── exp_reconstruction.py    # DDIM encode -> decode reconstruction (paper Sec 5.4)
@@ -222,10 +224,16 @@ so this implementation deliberately doesn't clip.
   Ho et al. 2020's) `ᾱ_t` (`alphas_cumprod`) — acknowledged by the DDIM
   authors themselves in Appendix C.2. `ddpm/sampling.py` always spells this
   out as `alpha_bar`/`ab_*`, never bare `alpha`.
-- **Fréchet distance's blind spot in 2D**: it only looks at mean/covariance,
-  so it can miss mode collapse (e.g. two_moons collapsing onto one moon
-  could still leave mean/covariance looking plausible) — hence energy
-  distance and MMD are computed alongside it.
+- **Fréchet distance is a standard metric but can be relatively insensitive
+  to certain shape distortions** — it only looks at mean/covariance, so it
+  can miss mode collapse that a same-scale shift would catch just as
+  easily. Energy distance and MMD are computed alongside it for this
+  reason. Reproducible via `scripts/mode_collapse_check.py`: for this one
+  distortion (two_moons collapsed onto a single moon, scored relative to
+  the same X+[2,0] shift used in `metrics_sanity.py`), energy and MMD are
+  ~1.5x and ~1.9x as reactive as Fréchet distance, respectively — a
+  specific, reproducible number for one case, not a general sensitivity
+  ranking across metrics or datasets.
 - **Metrics are squared distances**: following FID convention,
   `frechet_distance`/`frechet_distance_from_samples` return d², not d.
 - **"Cosine decays more gently than linear" is not an invariant**: true for
@@ -253,6 +261,12 @@ python -m scripts.regression_test --ckpt assets/model.pth
 
 # schedule sanity check: linear vs cosine alpha_bar/beta curves
 python -m scripts.schedule_sanity
+
+# FID pipeline sanity checks (identity / measurement floor / analytic shift)
+python -m scripts.metrics_sanity
+
+# does frechet/energy/mmd notice one moon missing?
+python -m scripts.mode_collapse_check
 
 # step count x eta x tau grid -- reuses one checkpoint for everything
 python -m scripts.exp_steps --ckpt assets/model.pth
