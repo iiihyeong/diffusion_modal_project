@@ -7,9 +7,9 @@ Reference: Song et al. 2021 (DDIM), Eq. (12) & Eq. (16).
 To avoid silently reproducing that collision, every quantity here is named
 `alpha_bar` / `ab_*`, never bare `alpha`.
 
-`eta=0.0` gives the deterministic DDIM sampler; `eta=1.0` with the full
-T-step subsequence is mathematically equivalent to DDPM ancestral sampling
-(`ddpm.diffusion.p_sample_loop`).
+`eta=0.0` gives the deterministic DDIM sampler (also an invertible ODE, see
+`ddim_encode`); `eta=1.0` with the full T-step subsequence is mathematically
+equivalent to DDPM ancestral sampling (`ddpm.diffusion.p_sample_loop`).
 """
 import torch
 
@@ -130,7 +130,7 @@ def ddim_step(model, schedule: Schedule, x_t, t_idx: int, t_prev_idx: int,
 @torch.no_grad()
 def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0,
                  tau_type: str = "linear", return_trajectory: bool = False,
-                 device=None):
+                 device=None, x_T=None):
     """Full DDIM (or DDPM, at eta=1 + n_steps=T) reverse sampling loop.
 
     Args:
@@ -142,6 +142,10 @@ def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0
         tau_type: "linear" or "quadratic" step subsequence (see `make_tau`).
         return_trajectory: if True, also return the list of intermediate x_t.
         device: device to sample on; inferred from model params if None.
+        x_T: optional starting point, shape == `shape`. If None (default),
+            start from fresh standard-normal noise. Passing a previously
+            `ddim_encode`d x_T lets this function double as the decode half
+            of a reconstruction test.
 
     Returns:
         x0: generated samples. shape == `shape`.
@@ -153,13 +157,92 @@ def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0
     tau = make_tau(n_steps, T, tau_type).to(device)
     tau_prev = make_tau_prev(tau)
 
-    x = torch.randn(shape, device=device)
+    x = x_T.to(device) if x_T is not None else torch.randn(shape, device=device)
     trajectory = [x] if return_trajectory else None
 
     for k in reversed(range(len(tau))):
         t_idx = int(tau[k])
         t_prev_idx = int(tau_prev[k])
         x, _ = ddim_step(model, schedule, x, t_idx, t_prev_idx, eta=eta)
+        if return_trajectory:
+            trajectory.append(x)
+
+    if return_trajectory:
+        return x, trajectory
+    return x
+
+
+def ddim_encode_step(model, schedule: Schedule, x_prev, t_prev_idx: int, t_idx: int):
+    """Inverse of one deterministic (eta=0) DDIM step: x_prev -> x_t.
+
+    Uses eps_θ evaluated at the known, less-noisy point x_prev as a
+    first-order approximation of eps_θ at the unknown, more-noisy point x_t
+    (standard DDIM-inversion practice — exact only in the limit of small
+    steps / many steps).
+
+        pred_x0 = (x_prev - sqrt(1 - ab_prev) * eps) / sqrt(ab_prev)
+        x_t     = sqrt(ab_t) * pred_x0 + sqrt(1 - ab_t) * eps
+
+    Args:
+        model: noise-prediction network. Callable (x_t, t) -> eps_pred.
+        schedule: Schedule instance.
+        x_prev: known sample at the less-noisy step. shape (batch, *dims).
+        t_prev_idx: less-noisy step's code-index, or -1 for x_0 itself
+            (the ᾱ:=1 sentinel; the model is queried at t=0 in this case,
+            since it was never trained on a literal "t=-1").
+        t_idx: more-noisy target step's code-index.
+
+    Returns:
+        x_t: samples at the more-noisy step. shape == x_prev.shape.
+    """
+    batch = x_prev.shape[0]
+    model_t = max(t_prev_idx, 0)
+    t_prev_batch = torch.full((batch,), model_t, dtype=torch.long, device=x_prev.device)
+    eps = model(x_prev, t_prev_batch)
+
+    ab_prev = _alpha_bar_at(schedule, t_prev_idx).to(x_prev.device)
+    ab_t = schedule.alphas_cumprod[t_idx].to(x_prev.device)
+
+    pred_x0 = (x_prev - torch.sqrt(1 - ab_prev) * eps) / torch.sqrt(ab_prev)
+    x_t = torch.sqrt(ab_t) * pred_x0 + torch.sqrt(1 - ab_t) * eps
+    return x_t
+
+
+@torch.no_grad()
+def ddim_encode(model, schedule: Schedule, x0, n_steps: int, tau_type: str = "linear",
+                 return_trajectory: bool = False, device=None):
+    """Deterministic DDIM encoding x_0 -> x_T (DDIM paper §5.4, reconstruction).
+
+    Only meaningful at eta=0 — the reverse process is an ODE and hence
+    invertible; with eta>0 there is stochastic information loss and no
+    well-defined inverse.
+
+    Args:
+        model: noise-prediction network. Callable (x_t, t) -> eps_pred.
+        schedule: Schedule instance the model was trained against.
+        x0: clean samples to encode. shape (batch, *data_dims).
+        n_steps: number of steps S (same subsequence convention as `ddim_sample`).
+        tau_type: "linear" or "quadratic".
+        return_trajectory: if True, also return intermediate states.
+        device: device to run on; inferred from x0 if None.
+
+    Returns:
+        x_T: encoded (noised) samples. shape == x0.shape.
+        trajectory (only if return_trajectory): list of intermediate states,
+            ordered x_0 (index 0) -> x_T (last index).
+    """
+    device = device or x0.device
+    T = schedule.timesteps
+    tau = make_tau(n_steps, T, tau_type).to(device)
+    tau_prev = make_tau_prev(tau)
+
+    x = x0.to(device)
+    trajectory = [x] if return_trajectory else None
+
+    for k in range(len(tau)):
+        t_idx = int(tau[k])
+        t_prev_idx = int(tau_prev[k])
+        x = ddim_encode_step(model, schedule, x, t_prev_idx, t_idx)
         if return_trajectory:
             trajectory.append(x)
 
