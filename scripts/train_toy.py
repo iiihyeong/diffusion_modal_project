@@ -7,12 +7,13 @@ Usage:
 import argparse
 
 # TODO: 내가 구현
-# import torch
-# from data.toy import get_toy_distribution
-# from ddpm.schedule import NoiseSchedule
-# from ddpm.model import MLPDenoiser
-# from ddpm.diffusion import training_loss
-# from ddpm.utils import plot_loss_curve
+import torch
+from data.toy import get_toy_distribution
+from ddpm.schedule import make_schedule
+from ddpm.model import MLPDenoiser
+from ddpm.diffusion import training_loss
+from ddpm.utils import plot_loss_curve
+import matplotlib.pyplot as plt
 
 
 def parse_args():
@@ -32,6 +33,7 @@ def parse_args():
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=str, default="two_moons", choices=["two_moons", "swiss_roll", "8gaussians"])
+    parser.add_argument("--schedule", type=str, default="linear", choices=["linear", "cosine"])
     parser.add_argument("--n-samples", type=int, default=2000)
     parser.add_argument("--timesteps", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -49,15 +51,38 @@ def main():
     """
     args = parse_args()
 
-    # TODO: 내가 구현
-    # 1. seed everything
-    # 2. build toy dataset: data.toy.get_toy_distribution(...)
-    # 3. build schedule: ddpm.schedule.NoiseSchedule(...)
-    # 4. build model: ddpm.model.MLPDenoiser(...)
-    # 5. build optimizer (e.g. torch.optim.Adam)
-    # 6. training loop: sample batch -> ddpm.diffusion.training_loss(...) -> backward -> step
-    # 7. log losses, save checkpoint (*.pth) and loss curve plot
-    raise NotImplementedError
+    # ── 준비 ──
+    torch.manual_seed(args.seed)
+    x0_full = get_toy_distribution(args.dist, args.n_samples)
+    x0_full = torch.as_tensor(x0_full, dtype=torch.float32)
+    schedule = make_schedule(args.schedule, args.timesteps)
+    model = MLPDenoiser()
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    losses = []
+
+    # ── 학습 루프 ──
+    for step in range(args.steps):
+        idx = torch.randint(0, x0_full.shape[0], (args.batch_size,))
+        x0 = x0_full[idx]
+
+        loss = training_loss(model, schedule, x0)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        losses.append(loss.item())
+        if step % 500 == 0:
+            print(f"step {step:5d} | loss {loss.item():.4f}")
+
+    # ── 마무리 ──
+    # 체크포인트/로스 플롯 파일명에 스케줄명+시드를 반영 (스케줄 비교 + 시드 반복 실험에서
+    # 서로 덮어쓰지 않도록). 1주차 산출물 assets/model.pth는 이 이름 규칙 밖이라 안전.
+    tag = f"{args.schedule}_seed{args.seed}"
+    torch.save(model.state_dict(), f"{args.out_dir}/model_{tag}.pth")
+    plot_loss_curve(losses)                          # 그래프 그리기 (save_path 빼기)
+    plt.savefig(f"{args.out_dir}/loss_{tag}.png")     # 저장은 여기서
+    plt.close()
 
 
 if __name__ == "__main__":
