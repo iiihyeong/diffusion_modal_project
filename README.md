@@ -62,6 +62,7 @@ diffusion_modal_project/
 │   ├── train_toy.py             # --schedule {linear,cosine}, checkpoint per (schedule, seed)
 │   ├── sample_toy.py            # week-1 DDPM ancestral sampling + visualization
 │   ├── regression_test.py       # DDPM<->DDIM(eta=1,S=T) correctness regression test
+│   ├── schedule_sanity.py       # linear vs cosine alpha_bar/beta sanity check
 │   ├── exp_steps.py             # step count x eta x tau grid, with error bars
 │   ├── exp_schedule.py          # linear vs cosine, seed-repeated
 │   └── exp_reconstruction.py    # DDIM encode -> decode reconstruction (paper Sec 5.4)
@@ -87,7 +88,12 @@ sequential steps. Reproducible via `scripts/regression_test.py` (asserts
 ![DDPM vs DDIM regression test](assets/regression_ddpm_vs_ddim.png)
 
 **Schedule sanity.** Cosine's ᾱ_t stays closer to 1 for longer and decays
-more gently than linear's, reproducing Improved DDPM Fig. 5:
+more gently than linear's, reproducing Improved DDPM Fig. 5. Reproducible
+via `scripts/schedule_sanity.py` (asserts both curves are monotonically
+non-increasing). "Cosine decays more gently" holds for t <~995 of T=1000
+but reverses right at the terminal end — cosine's β approaches the 0.999
+clip there, so ᾱ_{T-1} ≈ 2.4e-9 vs linear's ≈ 4.0e-5 (~16,000x smaller) —
+so that's a qualitative trend, not an invariant asserted in the script.
 
 ![linear vs cosine schedule sanity check](assets/schedule_sanity.png)
 
@@ -239,6 +245,9 @@ python -m scripts.sample_toy --ckpt assets/model.pth
 
 # regression test: DDIM(eta=1.0, S=T) must reproduce DDPM ancestral sampling
 python -m scripts.regression_test --ckpt assets/model.pth
+
+# schedule sanity check: linear vs cosine alpha_bar/beta curves
+python -m scripts.schedule_sanity
 
 # step count x eta x tau grid -- reuses one checkpoint for everything
 python -m scripts.exp_steps --ckpt assets/model.pth
