@@ -228,6 +228,11 @@ so this implementation deliberately doesn't clip.
   distance and MMD are computed alongside it.
 - **Metrics are squared distances**: following FID convention,
   `frechet_distance`/`frechet_distance_from_samples` return d², not d.
+- **"Cosine decays more gently than linear" is not an invariant**: true for
+  t <~995 of T=1000, but cosine's β approaches the 0.999 clip right at the
+  terminal end, so ᾱ_{T-1} ≈ 2.4e-9 there vs linear's ≈ 4.0e-5 (~16,000x
+  smaller) — a real crossover, not float noise (see (a) and
+  `scripts/schedule_sanity.py`). Don't assert `cosine >= linear` everywhere.
 
 ## Usage
 
