@@ -2,13 +2,24 @@
 process q(x_t | x_0).
 
 Reference: Ho et al. 2020, Section 2 / Eq. (4).
+
+Factory usage:
+    schedule = make_schedule("linear", T=1000)
+
+`Schedule` precomputes every β/α/ᾱ-derived buffer a sampler could need, so
+callers (training loop, DDPM sampler, DDIM sampler) never need to know which
+schedule produced it.
 """
+from dataclasses import dataclass
+
 import torch
 
 
-def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4, 
-                         beta_end: float = 0.02):
+def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4,
+                          beta_end: float = 0.02) -> torch.Tensor:
     """Linear schedule for β_t as used in the original DDPM paper.
+
+    β is defined directly; ᾱ is derived from it downstream.
 
     Args:
         timesteps: total number of diffusion steps T. int, scalar.
@@ -18,53 +29,41 @@ def linear_beta_schedule(timesteps: int, beta_start: float = 1e-4,
     Returns:
         betas: 1-D tensor of shape (timesteps,), β_1..β_T.
     """
-
-    betas = torch.linspace(beta_start, beta_end, timesteps)
-    return betas
+    return torch.linspace(beta_start, beta_end, timesteps)
 
 
-class NoiseSchedule:
+_BETA_SCHEDULES = {
+    "linear": linear_beta_schedule,
+}
+
+
+@dataclass
+class Schedule:
     """Precomputes and stores all β/α/ᾱ-derived quantities needed by the
-    forward and reverse processes.
+    forward and reverse (DDPM + DDIM) processes.
 
-    Attributes (all expected to be 1-D tensors of shape (timesteps,)):
+    All tensor fields are 1-D of shape (timesteps,), indexed 0..T-1
+    (code index i corresponds to the paper's t = i+1):
         betas: β_t
         alphas: α_t = 1 - β_t
         alphas_cumprod: ᾱ_t = ∏_{s=1}^{t} α_s
-        alphas_cumprod_prev: ᾱ_{t-1} (with ᾱ_0 := 1)
+        alphas_cumprod_prev: ᾱ_{t-1} (with ᾱ_0 := 1 prepended)
         sqrt_alphas_cumprod: √ᾱ_t
         sqrt_one_minus_alphas_cumprod: √(1-ᾱ_t)
         posterior_variance: β̃_t = β_t * (1-ᾱ_{t-1}) / (1-ᾱ_t)
+        sqrt_recip_alphas: 1/√α_t
+        betas_over_sqrt_one_minus: β_t / √(1-ᾱ_t)
     """
-
-    def __init__(self, timesteps: int, beta_start: float = 1e-4, 
-                 beta_end: float = 0.02):
-        """
-        Args:
-            timesteps: total number of diffusion steps T. int, scalar.
-            beta_start: β_1. scalar.
-            beta_end: β_T. scalar.
-        """
-        # TODO: 내가 구현
-        self.timesteps = timesteps
-        self.betas = linear_beta_schedule(timesteps, beta_start, beta_end)
-        self.alphas = 1 - self.betas
-        self.alphas_cumprod = torch.cumprod(self.alphas, dim = 0)
-        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
-        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1-self.alphas_cumprod)
-
-        # ── reverse(p_sample)용 값들 ──
-        # ᾱ_{t-1}: ᾱ_t를 한 칸 밀고 맨 앞을 1로 (ᾱ_0 := 1)
-        self.alphas_cumprod_prev = torch.cat([
-            torch.tensor([1.0]),
-            self.alphas_cumprod[:-1]
-        ])
-        # ① 1/√α_t
-        self.sqrt_recip_alphas = 1.0 / torch.sqrt(self.alphas)
-        # ② β_t / √(1-ᾱ_t)
-        self.betas_over_sqrt_one_minus = self.betas / self.sqrt_one_minus_alphas_cumprod
-        # ③ posterior variance β̃_t = (1-ᾱ_{t-1})/(1-ᾱ_t) · β_t
-        self.posterior_variance = self.betas * (1.0 - self.alphas_cumprod_prev) / (1.0 - self.alphas_cumprod)
+    timesteps: int
+    betas: torch.Tensor
+    alphas: torch.Tensor
+    alphas_cumprod: torch.Tensor
+    alphas_cumprod_prev: torch.Tensor
+    sqrt_alphas_cumprod: torch.Tensor
+    sqrt_one_minus_alphas_cumprod: torch.Tensor
+    posterior_variance: torch.Tensor
+    sqrt_recip_alphas: torch.Tensor
+    betas_over_sqrt_one_minus: torch.Tensor
 
     def q_sample(self, x0, t, noise=None):
         """Closed-form sample from q(x_t | x_0):
@@ -79,8 +78,55 @@ class NoiseSchedule:
         Returns:
             x_t: noised samples at timestep t. shape (batch, *data_dims).
         """
-        # TODO: 내가 구현
-        if noise is None: noise = torch.randn_like(x0)
-        sqrt_ab = self.sqrt_alphas_cumprod[t].unsqueeze(-1)        
+        if noise is None:
+            noise = torch.randn_like(x0)
+        sqrt_ab = self.sqrt_alphas_cumprod[t].unsqueeze(-1)
         sqrt_1mab = self.sqrt_one_minus_alphas_cumprod[t].unsqueeze(-1)
         return sqrt_ab * x0 + sqrt_1mab * noise
+
+
+def make_schedule(name: str, T: int, **kwargs) -> Schedule:
+    """Factory: build a fully precomputed `Schedule` for a named β-schedule.
+
+    Args:
+        name: schedule name registered in `_BETA_SCHEDULES` (currently "linear").
+        T: total number of diffusion steps.
+        **kwargs: forwarded to the underlying beta-schedule function
+            (e.g. beta_start/beta_end for "linear").
+
+    Returns:
+        Schedule instance with every β/α/ᾱ buffer precomputed.
+    """
+    if name not in _BETA_SCHEDULES:
+        raise ValueError(f"Unknown schedule '{name}'. Choose from {list(_BETA_SCHEDULES)}.")
+
+    betas = _BETA_SCHEDULES[name](T, **kwargs)
+    alphas = 1.0 - betas
+    alphas_cumprod = torch.cumprod(alphas, dim=0)
+    alphas_cumprod_prev = torch.cat([torch.tensor([1.0]), alphas_cumprod[:-1]])
+    sqrt_alphas_cumprod = torch.sqrt(alphas_cumprod)
+    sqrt_one_minus_alphas_cumprod = torch.sqrt(1.0 - alphas_cumprod)
+    sqrt_recip_alphas = 1.0 / torch.sqrt(alphas)
+    betas_over_sqrt_one_minus = betas / sqrt_one_minus_alphas_cumprod
+    posterior_variance = betas * (1.0 - alphas_cumprod_prev) / (1.0 - alphas_cumprod)
+
+    return Schedule(
+        timesteps=T,
+        betas=betas,
+        alphas=alphas,
+        alphas_cumprod=alphas_cumprod,
+        alphas_cumprod_prev=alphas_cumprod_prev,
+        sqrt_alphas_cumprod=sqrt_alphas_cumprod,
+        sqrt_one_minus_alphas_cumprod=sqrt_one_minus_alphas_cumprod,
+        posterior_variance=posterior_variance,
+        sqrt_recip_alphas=sqrt_recip_alphas,
+        betas_over_sqrt_one_minus=betas_over_sqrt_one_minus,
+    )
+
+
+def NoiseSchedule(timesteps: int, beta_start: float = 1e-4, beta_end: float = 0.02) -> Schedule:
+    """Backward-compat shim for the 1-week API (`NoiseSchedule(timesteps=...)`),
+    used as-is by scripts/sample_toy.py and scripts/train_toy.py's default
+    path. Internally just delegates to `make_schedule("linear", ...)`.
+    """
+    return make_schedule("linear", timesteps, beta_start=beta_start, beta_end=beta_end)
