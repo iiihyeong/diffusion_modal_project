@@ -61,6 +61,7 @@ diffusion_modal_project/
 ├── scripts/
 │   ├── train_toy.py             # --schedule {linear,cosine}, checkpoint per (schedule, seed)
 │   ├── sample_toy.py            # week-1 DDPM ancestral sampling + visualization
+│   ├── regression_test.py       # DDPM<->DDIM(eta=1,S=T) correctness regression test
 │   ├── exp_steps.py             # step count x eta x tau grid, with error bars
 │   ├── exp_schedule.py          # linear vs cosine, seed-repeated
 │   └── exp_reconstruction.py    # DDIM encode -> decode reconstruction (paper Sec 5.4)
@@ -80,7 +81,8 @@ sampler: if this doesn't match, nothing downstream can be trusted.
 
 Same seed, same checkpoint: `max|ddpm - ddim| = 2.93e-04`,
 `mean|ddpm - ddim| = 5.36e-06` — floating-point-level agreement after 1000
-sequential steps.
+sequential steps. Reproducible via `scripts/regression_test.py` (asserts
+`max|diff| < 1e-2`, a loose bound around the true ~1e-4 agreement).
 
 ![DDPM vs DDIM regression test](assets/regression_ddpm_vs_ddim.png)
 
@@ -234,6 +236,9 @@ python -m scripts.train_toy --schedule linear --seed 0
 
 # sample from a trained checkpoint (week-1 DDPM ancestral sampler)
 python -m scripts.sample_toy --ckpt assets/model.pth
+
+# regression test: DDIM(eta=1.0, S=T) must reproduce DDPM ancestral sampling
+python -m scripts.regression_test --ckpt assets/model.pth
 
 # step count x eta x tau grid -- reuses one checkpoint for everything
 python -m scripts.exp_steps --ckpt assets/model.pth
