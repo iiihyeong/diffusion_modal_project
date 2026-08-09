@@ -1,0 +1,28 @@
+{
+  "cache_path": "assets/vae_latents_B.pt",
+  "vae_name": "stabilityai/sd-vae-ft-mse",
+  "resolution": 128,
+  "latent_shape": [
+    4,
+    16,
+    16
+  ],
+  "n_samples": 5000,
+  "scaling_factor": 0.19370857608652983,
+  "global_mean": 1.3039019107818604,
+  "global_std": 5.162394046783447,
+  "per_channel_mean": [
+    4.002840042114258,
+    -1.896364688873291,
+    1.7899699211120605,
+    1.3191616535186768
+  ],
+  "per_channel_std": [
+    4.876703262329102,
+    5.8798828125,
+    4.015145301818848,
+    3.789745569229126
+  ],
+  "sd_scaling_factor": 0.18215,
+  "ratio_to_sd_scaling_factor": 1.0634563606177865
+}

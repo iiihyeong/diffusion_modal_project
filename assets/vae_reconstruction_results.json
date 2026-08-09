@@ -1,0 +1,30 @@
+[
+  {
+    "condition": "A",
+    "label": "CIFAR-10 32x32 (native)",
+    "status": "ok",
+    "n_samples": 64,
+    "latent_shape": [
+      4,
+      4,
+      4
+    ],
+    "mse": 0.023130178451538086,
+    "psnr_db": 16.35820984840393,
+    "elapsed_sec": 2.7016067504882812
+  },
+  {
+    "condition": "B",
+    "label": "CIFAR-10 -> 128x128 (upsampled)",
+    "status": "ok",
+    "n_samples": 64,
+    "latent_shape": [
+      4,
+      16,
+      16
+    ],
+    "mse": 0.0002412133035250008,
+    "psnr_db": 36.1759877204895,
+    "elapsed_sec": 42.564735412597656
+  }
+]

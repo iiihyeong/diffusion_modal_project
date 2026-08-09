@@ -1,0 +1,30 @@
+{
+  "n_samples": 64,
+  "kl_f8": {
+    "model": "stabilityai/sd-vae-ft-mse",
+    "f": 8,
+    "latent_shape": [
+      4,
+      16,
+      16
+    ],
+    "mse": 0.0002412133035250008,
+    "psnr_db": 36.1759877204895
+  },
+  "vq_f4": {
+    "model": "CompVis/ldm-celebahq-256/vqvae",
+    "f": 4,
+    "latent_shape": [
+      3,
+      32,
+      32
+    ],
+    "mse": 0.00017275985737796873,
+    "psnr_db": 37.625572681427
+  },
+  "confounds": [
+    "f (4 vs 8)",
+    "regularization (VQ vs KL)",
+    "training-domain resolution (VQ native 256x256 vs KL-f8's SD mix, both evaluated at 128x128)"
+  ]
+}

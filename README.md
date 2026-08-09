@@ -64,6 +64,25 @@ estimates) that are much harder to inspect once the data is images.
 - [ ] `exp_extrapolation.py` — not run (time budget)
 - [ ] `exp_smoothness.py` — not run (time budget)
 
+**Week 5 — Pretrained VAE / latent space**
+- [x] Resolution decision: measured reconstruction PSNR for conditions A (CIFAR-10 32x32) and
+      B (CIFAR-10 -> 128x128 upsampled) — **B chosen** (`scripts/vae_reconstruction.py`)
+- [x] Condition C (CelebA-HQ/FFHQ 128x128) — **not run**, both because B already resolved the
+      decision and because torchvision's CelebA auto-download is confirmed broken in this
+      environment (Google Drive rate limit) — see Week 5 (a)
+- [x] Encoding-speed budget measurement (`scripts/vae_bench.py`)
+- [x] Pretrained VAE loader, cached, CPU/float32 (`vae/pretrained.py`)
+- [x] Encode + cache latents with metadata (`vae/cache.py`, `scripts/vae_encode_cache.py`)
+- [x] Decode + visualize, MSE/PSNR table (`scripts/vae_reconstruction.py`)
+- [x] Latent statistics + dataset-specific `scaling_factor` (`scripts/vae_latent_stats.py`)
+- [x] Latent channel visualization (`scripts/vae_latent_viz.py`)
+- [x] Sanity checks (`scripts/vae_sanity.py`)
+- [x] Week 6 interface contract (`vae.cache.load_latent_cache`, see Week 5 (h))
+- [x] Optional: VQ-f4 vs KL-f8 comparison (`vae/vq_compare.py`, `scripts/vae_vq_vs_kl.py`) —
+      confounded (f + regularization + resolution-domain all differ at once), reported as such,
+      see Week 5 (h)
+- [ ] Optional: latent smoothness injection, tiny MNIST VAE — not selected by user, not run
+
 **Stretch**
 - [ ] U-Net backbone for image data
 
@@ -88,6 +107,12 @@ diffusion_modal_project/
 │   └── divergence.py    # energy distance, MMD (mode-collapse-sensitive)
 ├── data/
 │   └── toy.py           # 2D toy distributions (two moons, swiss roll, 8-gaussians)
+├── vae/                  # Week 5, new package
+│   ├── __init__.py
+│   ├── pretrained.py    # AutoencoderKL loader (stabilityai/sd-vae-ft-mse), encode/decode
+│   ├── datasets.py      # CIFAR-10 (conditions A/B) + CelebA (condition C) image loaders
+│   ├── cache.py          # latent cache save/load + metadata, load_latent_cache(flatten=...)
+│   └── vq_compare.py    # optional: VQModel (VQ-f4) loader, for the confounded VQ-vs-KL comparison
 ├── scripts/
 │   ├── train_toy.py             # --schedule {linear,cosine}, checkpoint per (schedule, seed)
 │   ├── sample_toy.py            # week-1 DDPM ancestral sampling + visualization
@@ -97,11 +122,21 @@ diffusion_modal_project/
 │   ├── mode_collapse_check.py   # frechet vs energy/MMD sensitivity to mode collapse
 │   ├── exp_steps.py             # step count x eta x tau grid, with error bars
 │   ├── exp_schedule.py          # linear vs cosine, seed-repeated
-│   └── exp_reconstruction.py    # DDIM encode -> decode reconstruction (paper Sec 5.4)
+│   ├── exp_reconstruction.py    # DDIM encode -> decode reconstruction (paper Sec 5.4)
+│   ├── vae_bench.py             # Week 5: per-image CPU encoding speed, by condition
+│   ├── vae_reconstruction.py    # Week 5: decode + visualize, MSE/PSNR table (A/B/C)
+│   ├── vae_encode_cache.py      # Week 5: encode + cache latents with metadata
+│   ├── vae_latent_stats.py      # Week 5: per-channel/global stats, scaling_factor
+│   ├── vae_latent_viz.py        # Week 5: per-channel latent visualization
+│   ├── vae_sanity.py            # Week 5: assert-based sanity checks
+│   └── vae_vq_vs_kl.py          # Week 5 optional: confounded VQ-f4 vs KL-f8 comparison
 ├── notebooks/
 │   └── 01_forward_check.ipynb
 └── assets/               # result images (see Results below)
 ```
+
+(`flow/` and other Week 3-4 additions exist too but predate this tree diagram being updated --
+see the Roadmap above and `git log` for what's actually in the repo.)
 
 ## Results
 
@@ -447,6 +482,228 @@ available budget, not because it's confirmed sufficient).
 This is a control experiment doing its job, not a failed one — without it, this caveat would not
 be known to exist at all.
 
+## Week 5 — Pretrained VAE / Latent Space
+
+Goal: prepare Week 6 (diffusion in latent space, not pixel space) by encoding images to latents
+with a pretrained VAE, caching them, and verifying the latents are actually fit to train on — not
+just "the encoder ran without crashing." Everything below is a new package (`vae/`) and new
+scripts; `ddpm/`, `flow/`, `metrics/` are untouched.
+
+NOTATION: this section's images are always [0,1]-scale unless stated otherwise; the VAE's own
+encoder/decoder boundary uses [-1,1] internally (`vae/pretrained.py`'s `to_vae_input`/
+`from_vae_output`). Latents are `(N, C, H, W)` with `C=4`; PSNR is always computed at MAX=1.0 on
+[0,1] images (`scripts/vae_reconstruction.py`'s `mse_psnr`).
+
+### (a) Resolution decision — measured, not assumed
+
+The roadmap's default target (CIFAR-10, 32x32) and `stabilityai/sd-vae-ft-mse` (a 256x256-class,
+f=8 VAE) are a poor match on paper: 32x32 native gives a 4x4x4 latent (too small to be a useful
+Week 6 diffusion target) and is far outside the VAE's training distribution. `scripts/
+vae_reconstruction.py --conditions A B C --n-samples 64` measured this directly instead of
+guessing:
+
+| condition | input | latent shape | MSE | PSNR |
+|---|---|---|---|---|
+| A — CIFAR-10 32x32 (native) | 32x32 | (4, 4, 4) | 0.023130 | **16.36 dB** |
+| B — CIFAR-10 -> 128x128 (upsampled) | 128x128 | (4, 16, 16) | 0.000241 | **36.18 dB** |
+| C — CelebA 128x128 (in-domain) | 128x128 | — | — | not run (see below) |
+
+![condition A reconstructions](assets/vae_reconstruction_A.png)
+![condition B reconstructions](assets/vae_reconstruction_B.png)
+
+**16.36 dB is visibly bad** (see the condition-A grid above — color shifts, the frog and the
+horse-rider both lose their actual shape) and **36.18 dB is close to lossless** for natural images
+(condition-B grid: differences are only visible on close inspection, mostly the softness the
+bilinear upsample itself already introduced before the VAE ever sees the image). There's no
+published fixed "good enough" PSNR bar in the spec for this decision, so the bar used here is the
+common informal convention for 8-bit natural images (>30 dB good/near-lossless, <20 dB visibly
+degraded) — stated explicitly since it's a judgment call, not a citation.
+
+**Decision: condition B (CIFAR-10 upsampled to 128x128).** A fails clearly enough (16.36 dB, and
+visibly so) that it's not a viable Week 6 target; B clears the bar by a wide margin (36.18 dB) at
+no extra data-collection cost over A (same CIFAR-10 source, just resized) — per the spec's own
+"if B resolves it, C isn't required" framing, condition C was not run for the decision itself.
+
+**Condition C (CelebA-HQ/FFHQ) was additionally confirmed infeasible in this environment**, not
+just skipped for cost reasons: `torchvision.datasets.CelebA(..., download=True)` (after installing
+`gdown`, since torchvision's own GDrive path needs it) fails with
+`FileURLRetrievalError: Too many users have viewed or downloaded this file recently` — a
+widely-reported rate-limit on torchvision's CelebA mirror, not specific to this machine. FFHQ isn't
+available through torchvision at all and wasn't pursued further (would need a separate
+dataset-hosting path, out of scope once B already resolved the decision). `vae/datasets.py`'s
+`load_celeba` is implemented and will work if CelebA's GDrive access is ever restored, but it was
+never successfully run this week.
+
+### (b) Encoding-speed budget (`scripts/vae_bench.py`)
+
+Measured per-image CPU encoding time (n=100, batch_size=16, one warmup batch excluded) before
+picking a caching subset size, following this project's usual "measure the budget before deciding"
+convention (see Week 2-4's (c)/(i)):
+
+| condition | ms/image | img/s | 10 min budget | 30 min budget | 60 min budget |
+|---|---|---|---|---|---|
+| A — 32x32 | 11.8 | 84.7 | ~50,820 images | ~152,462 images | ~304,925 images |
+| B — 128x128 | 183.4 | 5.45 | ~3,271 images | ~9,814 images | ~19,629 images |
+| C — CelebA 128x128 | — | — | not run (infeasible, see (a)) |
+
+**Chose n=5,000 for the actual cache** (condition B): inside the spec's suggested 2,000-10,000
+range, projects to ~15 minutes from the table above (comfortably under the measured 30-minute
+budget of ~9,814 images), and large enough for `scripts/vae_latent_stats.py`'s per-channel std
+estimate to be stable.
+
+### (c) Encoding + caching (`vae/cache.py`, `scripts/vae_encode_cache.py`)
+
+**`mean` vs `sample` — used `latent_dist.mean` (deterministic).** Reasoning: (1) `.sample()` draws
+a fresh Gaussian value per call, so the "same" cached image would silently hold a different latent
+depending on when it happened to be encoded — most of the point of caching (reproducibility, not
+re-running the VAE) would be undermined; (2) Week 6's own training objective (DDPM's `q(x_t|x_0)`,
+or FM's interpolation path) already injects noise as part of what it's learning — stacking the
+VAE's posterior sampling on top adds a second, uncontrolled noise source with no paper-specified
+role, and would need its own ablation just to characterize; (3) this also matches how Stable
+Diffusion's own training pipeline uses the VAE at scale.
+
+**Actual run** (`python -m scripts.vae_encode_cache --condition B --n-samples 5000`): 1019.1s total
+(~17.0 min), 203.8 ms/image — about 11% slower than (b)'s 183.4 ms/image estimate. Plausible cause:
+(b) benchmarked at batch_size=16 with a warmup batch excluded, while the actual cache run used
+batch_size=32 over the full 5,000 images including any later-batch slowdown from other system
+load; not investigated further since both numbers land in the same regime and the 30-minute budget
+still holds either way. Cached latent shape asserted as `(5000, 4, 16, 16)` in the script itself
+(matches `resolution/8` x `4` channels) before saving.
+
+### (d) Latent statistics + dataset-specific `scaling_factor` (`scripts/vae_latent_stats.py`)
+
+The key deliverable for Week 6. `vae.config.scaling_factor` (0.18215) is fit to Stable Diffusion's
+own training data (LAION) — applying it to this project's CIFAR-10-derived latents would silently
+assume a scale that was never measured here. Measured on the full 5,000-latent cache instead:
+
+| | ch0 | ch1 | ch2 | ch3 | global |
+|---|---|---|---|---|---|
+| mean | 4.0028 | -1.8964 | 1.7900 | 1.3192 | 1.3039 |
+| std (raw) | 4.8767 | 5.8799 | 4.0151 | 3.7897 | 5.1624 |
+| std (after `* scaling_factor`) | 0.9447 | 1.1390 | 0.7778 | 0.7341 | **1.0000** |
+
+`scaling_factor = 1 / global_std = 0.19371`. **This dataset's scaling_factor is 1.06x SD's 0.18215
+— close, but that closeness is a coincidence of this particular dataset/resolution, not a reason
+0.18215 would have been safe to assume without measuring.** Global std lands at exactly 1.0000
+after scaling by construction; per-channel std after scaling ranges 0.73-1.14, so no single channel
+is wildly off even though they weren't individually targeted.
+
+**Caveat worth flagging for Week 6, found while computing this**: per-channel means are **not**
+close to zero — channel 0's mean (4.00) is comparable in magnitude to its own std (4.88). Scaling
+by `scaling_factor` fixes the global variance but does nothing about this offset; a diffusion/flow
+setup that implicitly assumes roughly zero-mean data (e.g. `x0_noise = randn_like(x1_data)` pairing
+zero-mean Gaussian noise with off-center data in `flow/training.py`) will be training on that
+mismatch. **Stated as an observation, not fixed here** — Week 5's job was to measure the latent
+distribution honestly, not to decide Week 6's normalization scheme; whether to also center (not
+just scale) latents before Week 6 training is a Week 6 decision this measurement feeds into, and
+`meta["latent_mean"]` is saved in the cache for exactly that reason.
+
+`scripts/vae_latent_stats.py` writes `scaling_factor`/`latent_mean`/`latent_std` back into the
+cache file's own metadata (`vae.cache.update_cache_metadata`) and also into a plain
+`assets/vae_latent_config.json` (committed to git, unlike the multi-MB `.pt` cache itself) so Week
+6 can read the scaling factor without touching `torch.load`.
+
+### (e) Latent channel visualization (`scripts/vae_latent_viz.py`) — qualitative only
+
+![latent channels next to originals](assets/vae_latent_channels.png)
+
+The 4 latent channels look like high-frequency, noise-like grids rather than clean per-channel
+"segmentation maps" — there's no channel that visually isolates, say, edges vs color the way some
+VAE visualizations show. A few samples show faint low-frequency structure that loosely tracks the
+image (e.g. sample 1's ch3 has a darker band roughly where the sky/ground horizon sits; sample 3's
+ch2 has a darker region roughly under the frog) but this is a weak, subjective visual impression
+from 4 samples, not a measured claim — **stated as an observation, not verified further.**
+
+### (f) Sanity checks (`scripts/vae_sanity.py`)
+
+```
+[PASS] latent shape (5000, 4, 16, 16) matches (resolution/8, 4ch)
+[PASS] reconstruction PSNR 35.96 dB > 28.0 dB threshold (n=50, MSE=0.000253)
+[PASS] scaling_factor-applied std 1.0000 within 1.0 +/- 0.05
+```
+
+Threshold justification (same "loose bound around a real measurement" convention as
+`regression_test.py`'s 1e-4-measured/1e-2-asserted gap): (a) measured condition B at 36.18 dB on a
+different 64-image subset (seed=0); this check re-measures PSNR on 50 images actually drawn from
+the cache's own subset (seed=42) and asserts `>28.0 dB` — an ~8 dB margin, loose enough to absorb
+ordinary subset-to-subset variance but tight enough that an actual pipeline break (wrong image
+scale, wrong VAE, accidental [0,255] input) would still fail it, since any of those drop PSNR by
+tens of dB, not ~8.
+
+### (g) Week 6 interface contract
+
+`flow/training.py`'s `train_flow_matching(model, data_sampler, ...)` expects `data_sampler(n) ->
+Tensor` of shape `(n, data_dim)` — confirmed by reading `flow/training.py` and `flow/model.py`
+directly (both are 2D-toy-data code, unmodified this week). `ddpm.model.MLPDenoiser`'s
+`data_dim` constructor arg is not hardcoded to 2, so a flattened `4*16*16=1024`-dim latent plugs in
+directly. `vae.cache.load_latent_cache(..., flatten=True)` exists for exactly this:
+
+```python
+from vae.cache import load_latent_cache
+from ddpm.model import MLPDenoiser
+from flow.model import VelocityNet
+from flow.training import train_flow_matching
+
+latents, meta = load_latent_cache("assets/vae_latents_B.pt", flatten=True)   # (5000, 1024)
+scaled = latents * meta["scaling_factor"]                                     # global std ~= 1.0
+data_sampler = lambda n: scaled[torch.randint(0, scaled.shape[0], (n,))]
+
+backbone = MLPDenoiser(data_dim=1024, ...)
+model = VelocityNet(backbone, t_scale=...)  # or wrap for ddpm/ instead of flow/
+train_flow_matching(model, data_sampler, steps=..., batch_size=..., lr=...)
+```
+
+The non-flattened `(N, 4, 16, 16)` path (`flatten=False`, the default) is also available, for a
+future U-Net-style backbone (still the unstarted Stretch item in the Roadmap) that wants spatial
+structure instead of a flat vector.
+
+### (h) Optional: VQ-f4 vs KL-f8 — a confounded comparison, reported as such
+
+User chose to pursue optional items 1+2 (f=4 comparison / VQ vs KL) after all required items
+passed verification. **Preliminary check confirmed the spec's own research note**: the original
+LDM `kl-f4` checkpoint (KL-regularized, f=4 — the one that would make "f=4 vs f=8" a
+single-variable comparison) is only distributed by CompVis as a `.zip` in the original LDM
+format; no diffusers-loadable mirror was found. The only diffusers-loadable f=4 checkpoint located
+is `CompVis/ldm-celebahq-256`'s `vqvae` subfolder — confirmed via its loaded config
+(`down_block_types` has 3 entries -> 2 downsamples -> **f=4**, `latent_channels=3`,
+`sample_size=256`), and it's **VQ-regularized, not KL**. Went with spec option (b): run the
+comparison anyway, against `stabilityai/sd-vae-ft-mse` (KL, f=8), with the confound stated
+explicitly rather than presented as a clean ablation (`vae/vq_compare.py`'s docstring, and
+`scripts/vae_vq_vs_kl.py`).
+
+**Three variables differ at once, not one**: (1) `f`: 4 vs 8, (2) regularization: VQ (codebook)
+vs KL (continuous), (3) training-domain resolution: this VQ checkpoint's own `sample_size=256`
+vs KL-f8's SD training mix (skews toward 512) — both evaluated here at 128x128, out-of-domain for
+both, but not necessarily by the same amount. **Any gap below reflects some unknown mixture of
+all three, not a clean answer to either "does VQ or KL reconstruct better" or "does f=4 or f=8
+reconstruct better."**
+
+Measured on the same 64-image condition-B set (CIFAR-10 -> 128x128, seed=0) used in (a):
+
+| | model | f | latent shape | latent size | MSE | PSNR |
+|---|---|---|---|---|---|---|
+| KL-f8 | `stabilityai/sd-vae-ft-mse` | 8 | (4, 16, 16) | 1024 | 0.000241 | 36.18 dB |
+| VQ-f4 | `CompVis/ldm-celebahq-256/vqvae` | 4 | (3, 32, 32) | 3072 | 0.000173 | **37.63 dB** |
+
+![KL-f8 vs VQ-f4 reconstructions](assets/vae_vq_vs_kl.png)
+
+VQ-f4 comes out ~1.5 dB ahead, but its latent is **3x larger** (3072 vs 1024 elements/image) —
+less spatial compression alone would be expected to help reconstruction fidelity regardless of
+VQ vs KL or resolution-domain effects, so a ~1.5 dB gap in VQ-f4's favor is, if anything, a fairly
+modest advantage given it's carrying 3x the latent budget. **This data cannot separate how much
+of that ~1.5 dB (or its smaller-than-might-be-expected size) comes from `f`, how much from
+VQ/KL, and how much from resolution-domain match — stated as an observation, not a conclusion
+about any one factor.** No further attempt was made to isolate the variables (would require
+either the original `kl-f4.zip` converted to diffusers format, or a from-scratch matched-VQ/KL
+training pair — both out of scope for this optional item).
+
+This VQ-f4 checkpoint is **not** used for Week 6 caching — `vae/pretrained.py`'s KL-f8 VAE
+(condition B) remains the only VAE in the required pipeline; `vae/vq_compare.py` and
+`scripts/vae_vq_vs_kl.py` exist solely for this comparison.
+
+**Not run**: latent smoothness injection (optional item 3) and the tiny MNIST VAE (optional item
+4) — user selected only the f=4/VQ-vs-KL comparison; these two were not requested.
+
 ## Notes / caveats
 
 - **Training loss is not comparable across schedules.** Changing the
@@ -580,6 +837,27 @@ python -m scripts.exp_convergence
 
 # reflow: MLP vs kNN vs a compute-matched "just train longer" control
 python -m scripts.exp_reflow --k-max 5
+
+# Week 5: per-image CPU VAE encoding speed, by resolution condition (A/B/C)
+python -m scripts.vae_bench --conditions A B C --n-samples 100
+
+# Week 5: decode + visualize, MSE/PSNR table -- the resolution-decision evidence
+python -m scripts.vae_reconstruction --conditions A B C --n-samples 64
+
+# Week 5: encode + cache latents (condition B chosen, n=5000 -- see README Week 5 (a)/(b))
+python -m scripts.vae_encode_cache --condition B --n-samples 5000
+
+# Week 5: per-channel/global latent stats + dataset-specific scaling_factor
+python -m scripts.vae_latent_stats --cache assets/vae_latents_B.pt
+
+# Week 5: visualize individual latent channels next to the original image
+python -m scripts.vae_latent_viz --cache assets/vae_latents_B.pt --n-show 4
+
+# Week 5: assert-based sanity checks (latent shape, reconstruction PSNR, scaled std)
+python -m scripts.vae_sanity --cache assets/vae_latents_B.pt
+
+# Week 5 optional: confounded VQ-f4 vs KL-f8 reconstruction comparison
+python -m scripts.vae_vq_vs_kl --n-samples 64
 ```
 
 ## References
@@ -593,3 +871,7 @@ python -m scripts.exp_reflow --k-max 5
 - Liu, X., Gong, C., & Liu, Q. (2022). *Flow Straight and Fast: Learning to
   Generate and Transfer Data with Rectified Flow*.
   [arXiv:2209.03003](https://arxiv.org/abs/2209.03003)
+- Rombach, R., Blattmann, A., Lorenz, D., Esser, P., & Ommer, B. (2022).
+  *High-Resolution Image Synthesis with Latent Diffusion Models*. CVPR 2022.
+  [arXiv:2112.10752](https://arxiv.org/abs/2112.10752) — source of the
+  `stabilityai/sd-vae-ft-mse` VAE architecture used in Week 5.
