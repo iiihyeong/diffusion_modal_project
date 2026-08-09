@@ -11,32 +11,82 @@ To avoid silently reproducing that collision, every quantity here is named
 `ddim_encode`); `eta=1.0` with the full T-step subsequence is mathematically
 equivalent to DDPM ancestral sampling (`ddpm.diffusion.p_sample_loop`).
 """
+import numpy as np
 import torch
 
 from ddpm.schedule import Schedule
 
 
-def make_tau(n_steps: int, T: int, tau_type: str = "linear") -> torch.Tensor:
+def make_tau(n_steps: int, T: int, tau_type: str = "linear", *,
+             schedule: Schedule = None, tau_clip_start: float = None) -> torch.Tensor:
     """Build an increasing subsequence of code-indices (0..T-1) into
     `schedule.alphas_cumprod`, one entry per DDIM sampling step.
 
-        "linear":    tau_i = floor(c * i)
-        "quadratic": tau_i = floor(c * i**2)
+        "linear":        tau_i = floor(c * i)
+        "quadratic":     tau_i = floor(c * i**2)
+        "alpha_uniform": tau chosen so sqrt(ab[tau]) is (approximately)
+            evenly spaced across [sqrt(ab[T-1]), sqrt(ab[0])]. This is
+            √ᾱ-uniform, NOT ᾱ-uniform (WEEK4_SPEC_v2_PHASE1_APPROVAL.md,
+            section B-2): Rectified Flow Fig. 5's alpha_t corresponds to
+            DDPM's √ᾱ_t, the data-signal coefficient in
+            x_t = √ᾱ_t*x_0 + √(1-ᾱ_t)*ε -- not ᾱ_t itself. Requires
+            `schedule=...` (keyword-only); raises if omitted rather than
+            silently falling back to another tau_type, since a silently
+            wrong tau would corrupt any downstream curvature experiment
+            without a visible error.
+            MEASURED to be a negative result (WEEK4_SPEC_v4_PHASE3A_PRIME.md
+            section 2-4): step_cv is WORSE than plain "linear", not better.
+            "even alpha = even speed" only holds on a straight (FM) path;
+            VP's path is an ellipse arc in (x0_noise, x1_data)-coordinates
+            (sqrt(ab))^2 + (sqrt(1-ab))^2 = 1, so evenly spacing one
+            Cartesian coordinate (sqrt(ab)) does not evenly space arc
+            length. Kept as a documented negative result, not removed.
+        "angle_uniform": tau chosen so phi(tau) = arccos(sqrt(ab[tau])) is
+            evenly spaced across [phi(T-1), phi(0)] ~= [pi/2, 0] -- the
+            CLOSED-FORM fix for alpha_uniform's mistake above (spec v4
+            section 2-2): phi is literally the ellipse's angle parameter,
+            so evenly spacing phi is the correct "even speed" condition on
+            that ellipse (to the extent the ellipse approximation itself
+            holds -- see scripts/_step_profile_diagnostic.py).
 
-    `c` is chosen so the last entry lands exactly on T-1.
+    `c` (linear/quadratic) is chosen so the last entry lands exactly on T-1.
 
     Args:
         n_steps: number of DDIM sampling steps S (S <= T).
         T: total number of diffusion steps the schedule/model was
             trained with.
-        tau_type: "linear" or "quadratic".
+        tau_type: "linear", "quadratic", "alpha_uniform", or "angle_uniform".
+        schedule: required (keyword-only) only for tau_type="alpha_uniform"
+            or "angle_uniform" -- the Schedule instance providing
+            alphas_cumprod. Unused for "linear"/"quadratic", default None.
+        tau_clip_start: optional (keyword-only), "alpha_uniform"/
+            "angle_uniform" only. Always interpreted in sqrt(ab)-space (the
+            same units for both): raises the sqrt(ab) linspace's lower
+            endpoint from sqrt(ab[T-1]) to max(sqrt(ab[T-1]), tau_clip_start)
+            for alpha_uniform, or equivalently caps angle_uniform's phi
+            ceiling at arccos(tau_clip_start) instead of arccos(sqrt(ab[T-1]))
+            (pi/2), so the noise-end target grid doesn't get pulled toward
+            an extreme tail value (e.g. cosine's sqrt(ab[T-1]) ~= 4.9e-5,
+            spec approval doc B-2's stated risk). None (default) reproduces
+            the exact prior behavior -- purely additive, unused for
+            "linear"/"quadratic".
 
     Returns:
         tau: 1-D long tensor of shape (<=n_steps,), strictly increasing,
-            tau[0] == 0 and tau[-1] == T-1. (Duplicates from the floor()
-            rounding are deduped, so the length can be < n_steps for very
-            small T / large n_steps combinations.)
+            tau[0] == 0 and tau[-1] == T-1. (Duplicates from the
+            floor()/nearest-index rounding are deduped, so the length can
+            be < n_steps for very small T / large n_steps combinations.)
     """
+    if tau_type in ("alpha_uniform", "angle_uniform"):
+        if schedule is None:
+            raise ValueError(
+                f"tau_type='{tau_type}' requires schedule=... (needs "
+                "schedule.alphas_cumprod) -- no silent fallback."
+            )
+        if tau_type == "alpha_uniform":
+            return _make_tau_alpha_uniform(n_steps, T, schedule, tau_clip_start=tau_clip_start)
+        return _make_tau_angle_uniform(n_steps, T, schedule, tau_clip_start=tau_clip_start)
+
     i = torch.arange(n_steps, dtype=torch.float64)
     denom = max(n_steps - 1, 1)
     if tau_type == "linear":
@@ -46,10 +96,77 @@ def make_tau(n_steps: int, T: int, tau_type: str = "linear") -> torch.Tensor:
         c = (T - 1) / denom ** 2
         tau = torch.floor(c * i ** 2)
     else:
-        raise ValueError(f"Unknown tau_type '{tau_type}'. Choose from ['linear', 'quadratic'].")
+        raise ValueError(
+            f"Unknown tau_type '{tau_type}'. Choose from "
+            f"['linear', 'quadratic', 'alpha_uniform', 'angle_uniform']."
+        )
 
     tau = tau.long().clamp(0, T - 1)
     return torch.unique(tau)  # sorted ascending, deduped
+
+
+def _make_tau_alpha_uniform(n_steps: int, T: int, schedule: Schedule,
+                             tau_clip_start: float = None) -> torch.Tensor:
+    """√ᾱ-uniform τ (spec approval doc B-2): evenly space sqrt(ab) across
+    [sqrt(ab[T-1]), sqrt(ab[0])], then map each target back to the nearest
+    code-index.
+
+    `np.searchsorted` needs an ascending array, but `alphas_cumprod` (and
+    its sqrt) is monotonically DEcreasing in code-index (index 0 = least
+    noise), so we search the reversed (ascending) array and flip the
+    resulting position back to the original code-index.
+    """
+    sqrt_ab = schedule.alphas_cumprod.double().sqrt().numpy()  # (T,), descending
+    sqrt_ab_asc = sqrt_ab[::-1]  # ascending: sqrt_ab[T-1] ... sqrt_ab[0]
+
+    low = sqrt_ab[T - 1]
+    if tau_clip_start is not None:
+        low = max(low, tau_clip_start)  # pull the lower endpoint in from the extreme tail
+    targets = np.linspace(low, sqrt_ab[0], n_steps)
+    pos_asc = _nearest_index(sqrt_ab_asc, targets)  # position into the ascending array
+    tau = (T - 1) - pos_asc  # back to the original (descending) code-index
+
+    tau = torch.as_tensor(tau, dtype=torch.long).clamp(0, T - 1)
+    return torch.unique(tau)  # sorted ascending, deduped (same contract as linear/quadratic)
+
+
+def _make_tau_angle_uniform(n_steps: int, T: int, schedule: Schedule,
+                             tau_clip_start: float = None) -> torch.Tensor:
+    """phi-uniform tau (spec v4 section 2-2): evenly space
+    phi = arccos(sqrt(ab)) across [phi(T-1), phi(0)] ~= [pi/2, 0].
+
+    Unlike alpha_uniform, phi(code-index) is already ASCENDING in
+    code-index (phi(0)=arccos(~1)~=0, phi(T-1)=arccos(~0)~=pi/2), so no
+    array-reversal is needed before searching -- the nearest-index result
+    IS the code-index directly.
+    """
+    sqrt_ab = schedule.alphas_cumprod.double().sqrt().numpy().clip(-1.0, 1.0)  # (T,), descending
+    phi = np.arccos(sqrt_ab)  # (T,), ascending in code-index
+
+    sqrt_ab_floor = sqrt_ab[T - 1]
+    if tau_clip_start is not None:
+        sqrt_ab_floor = max(sqrt_ab_floor, tau_clip_start)
+    phi_ceiling = np.arccos(np.clip(sqrt_ab_floor, -1.0, 1.0))  # smaller sqrt_ab_floor -> larger phi_ceiling
+
+    targets = np.linspace(phi_ceiling, phi[0], n_steps)  # descending target sequence, matches spec's literal formula
+    pos = _nearest_index(phi, targets)  # phi is already the ascending array -- pos IS the code-index
+
+    tau = torch.as_tensor(pos, dtype=torch.long).clamp(0, T - 1)
+    return torch.unique(tau)  # sorted ascending, deduped
+
+
+def _nearest_index(sorted_ascending: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """Index into `sorted_ascending` (ascending) closest to each target
+    value. Standard searchsorted nearest-neighbor trick: searchsorted
+    gives the insertion point, then the left neighbor is compared against
+    it to pick whichever of the two candidates is actually closer.
+    """
+    idx = np.searchsorted(sorted_ascending, targets)
+    idx = np.clip(idx, 1, len(sorted_ascending) - 1)
+    left = sorted_ascending[idx - 1]
+    right = sorted_ascending[idx]
+    idx = idx - (targets - left < right - targets).astype(np.int64)
+    return idx
 
 
 def make_tau_prev(tau: torch.Tensor) -> torch.Tensor:
@@ -130,7 +247,8 @@ def ddim_step(model, schedule: Schedule, x_t, t_idx: int, t_prev_idx: int,
 @torch.no_grad()
 def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0,
                  tau_type: str = "linear", return_trajectory: bool = False,
-                 device=None, x_T=None):
+                 device=None, x_T=None, *, tau_clip_start: float = None,
+                 return_tau: bool = False):
     """Full DDIM (or DDPM, at eta=1 + n_steps=T) reverse sampling loop.
 
     Args:
@@ -139,22 +257,34 @@ def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0
         shape: shape of the samples to generate, e.g. (batch, data_dim).
         n_steps: number of sampling steps S (S <= schedule.timesteps).
         eta: 0.0 = deterministic DDIM, 1.0 = DDPM-equivalent (see module docstring).
-        tau_type: "linear" or "quadratic" step subsequence (see `make_tau`).
+        tau_type: "linear", "quadratic", or "alpha_uniform" step subsequence
+            (see `make_tau`).
         return_trajectory: if True, also return the list of intermediate x_t.
         device: device to sample on; inferred from model params if None.
         x_T: optional starting point, shape == `shape`. If None (default),
             start from fresh standard-normal noise. Passing a previously
             `ddim_encode`d x_T lets this function double as the decode half
             of a reconstruction test.
+        tau_clip_start: keyword-only, forwarded to `make_tau` -- only
+            meaningful for tau_type="alpha_uniform" (see `make_tau`'s
+            docstring). None (default) reproduces prior behavior exactly.
+        return_tau: keyword-only, if True also return the exact `tau` this
+            call used. Exists so callers building a canonical Trajectory
+            (metrics.trajectory.from_ddpm) can label the returned states
+            with the SAME tau that generated them, instead of recomputing
+            `make_tau` separately -- a separate call can silently diverge
+            (e.g. if `tau_clip_start` is passed here but forgotten there).
 
     Returns:
         x0: generated samples. shape == `shape`.
         trajectory (only if return_trajectory): list of intermediate states,
             ordered x_T (index 0) -> x_0 (last index).
+        tau (only if return_tau): the code-index tensor actually used,
+            appended after `trajectory` if both are requested.
     """
     device = device or next(model.parameters()).device
     T = schedule.timesteps
-    tau = make_tau(n_steps, T, tau_type).to(device)
+    tau = make_tau(n_steps, T, tau_type, schedule=schedule, tau_clip_start=tau_clip_start).to(device)
     tau_prev = make_tau_prev(tau)
 
     x = x_T.to(device) if x_T is not None else torch.randn(shape, device=device)
@@ -167,8 +297,12 @@ def ddim_sample(model, schedule: Schedule, shape, n_steps: int, eta: float = 0.0
         if return_trajectory:
             trajectory.append(x)
 
+    if return_trajectory and return_tau:
+        return x, trajectory, tau
     if return_trajectory:
         return x, trajectory
+    if return_tau:
+        return x, tau
     return x
 
 
@@ -233,7 +367,7 @@ def ddim_encode(model, schedule: Schedule, x0, n_steps: int, tau_type: str = "li
     """
     device = device or x0.device
     T = schedule.timesteps
-    tau = make_tau(n_steps, T, tau_type).to(device)
+    tau = make_tau(n_steps, T, tau_type, schedule=schedule).to(device)
     tau_prev = make_tau_prev(tau)
 
     x = x0.to(device)
