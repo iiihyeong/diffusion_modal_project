@@ -5,3 +5,11 @@ scikit-learn
 scipy
 imageio
 tqdm
+
+# Week 5 -- pretrained VAE / latent space
+diffusers
+torchvision
+pillow
+gdown  # only needed for vae.datasets.load_celeba (condition C) -- confirmed
+       # non-functional in this environment (GDrive rate limit), see README
+       # Week 5 (a). Kept for reproducibility if that ever changes.
