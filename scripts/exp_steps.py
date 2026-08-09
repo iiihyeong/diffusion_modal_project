@@ -17,7 +17,7 @@ from data.toy import get_toy_distribution
 from ddpm.schedule import NoiseSchedule
 from ddpm.model import MLPDenoiser
 from ddpm.sampling import ddim_sample, ddim_step, make_tau, make_tau_prev
-from metrics import frechet_distance_from_samples, IdentityFeatures, energy_distance, mmd
+from metrics import frechet_distance_from_samples, IdentityFeatures, energy_distance, mmd, measurement_floor
 
 S_GRID = [5, 10, 20, 50, 100, 1000]
 ETA_GRID = [0.0, 0.2, 0.5, 1.0]
@@ -36,21 +36,6 @@ def parse_args():
     parser.add_argument("--sample-seeds", type=int, nargs="+", default=SAMPLE_SEEDS)
     parser.add_argument("--out-dir", type=str, default="assets")
     return parser.parse_args()
-
-
-def measurement_floor(dist_name: str, n_samples: int, feat, seed: int = 12345) -> dict:
-    """Frechet/energy/MMD between two independent draws of the *real*
-    distribution -- the noise floor a metric value has to clear before a
-    difference in S/eta/tau_type means anything.
-    """
-    a = torch.as_tensor(get_toy_distribution(dist_name, n_samples, random_state=seed), dtype=torch.float32)
-    b = torch.as_tensor(get_toy_distribution(dist_name, n_samples, random_state=seed + 1), dtype=torch.float32)
-    fa, fb = feat(a), feat(b)
-    return {
-        "frechet": frechet_distance_from_samples(fa, fb),
-        "energy": energy_distance(fa, fb),
-        "mmd": mmd(fa, fb),
-    }
 
 
 def run_metric_grid(model, schedule, args, real_feat, feat):
