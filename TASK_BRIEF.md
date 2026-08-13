@@ -1,199 +1,306 @@
-# Task Brief — Week 4: Flow Matching / Rectified Flow (진행 상태)
+# Task Brief — Week 6: LDM 완성 (Phase 1만 — latent 위에서 FM 학습 + 생성 파이프라인)
 
-## 스펙 원본 (재기술하지 말고 이 파일들을 직접 읽을 것)
-- `WEEK4_FLOW_MATCHING_SPEC.md` (레포 루트) — 원 스펙 0~9절
-- `WEEK4_SPEC_v2_PHASE1_APPROVAL.md` (레포 루트) — 개정판, **충돌 시 이 문서가 우선**
-  - B-1~B-8: 승인/결정 사항 (metrics/__init__.py 편집 승인, alpha_uniform은 √ᾱ 기준,
-    make_tau에 schedule 키워드 추가, 모델 wrapper Option A, 체크포인트 네이밍,
-    새 exp_*.py는 json 저장 필수, 서브에이전트 위임 규칙)
-  - C-1~C-5: straightness만으로는 "시간 배분 손해"를 못 잡는다는 스펙 오류 수정 →
-    `step_cv` 세 번째 지표 추가 (`metrics/straightness.py`)
-  - C-4: 5.1절 실험을 측정①(flow 수준 곡률, S=1000 고정, ddim/fm만) / 측정②(샘플러 수준
-    페널티, S 그리드, step_cv + 분포지표)로 분리
-  - D: 작업 순서 (A → B-5 → Phase1 → Phase2(위임 금지) → Phase3 → Phase4)
+## 스펙 원본 (재기술하지 말고 이 파일을 직접 읽을 것)
+- `WEEK6_LDM_SPEC.md` (레포 루트) — 전체 스펙. **이 브리핑은 Phase 1(1-1~1-4)만 다룬다.**
+- `README.md`의 Week 5 (d)절(575-605행)·(g)절(633-658행) — 이번 주 출발점.
+- 이전 주 진행 이력: `TASK_BRIEF_WEEK4_ARCHIVE.md` (Week 4 완료본, 참고용으로 보존)
 
-**구현자는 이 두 파일을 직접 읽어라. 아래 요약은 인덱스일 뿐 시그니처의 근거가 아니다.**
+## 범위 명시
+- 이번 TASK_BRIEF.md는 **Phase 1(1-1 ~ 1-4)만** 구현 대상으로 삼는다.
+- Phase 2(2-1~2-4)와 Phase 2 선택 항목은 스펙 원문에 이미 있으므로 여기서 체크리스트로
+  재작성하지 않는다 — 이 문서 맨 아래 "다음 단계" 절에 목차만 남긴다.
+- Phase 1 sanity check(1-4) 통과 후 **여기서 멈추고 사용자에게 보고**, Phase 2 진행 여부를
+  확인받는다 (스펙 51-53행 요구사항 그대로).
 
-## Phase 0 (완료) 핵심 발견
-- `MLPDenoiser.forward(x_t, t)`의 `t`는 정수 텐서로 쓰이지만, 모델/임베딩 코드 어디에도
-  `.long()` 캐스팅이나 정수 인덱싱이 없다 (순수 broadcast 곱셈) → **B-5 문제 없음**,
-  float t를 그대로 넣어도 양자화되지 않는다. 근거: `ddpm/model.py:48-64`,
-  `ddpm/utils.py:14-31`.
-- per-layer time injection 확인됨 (`ddpm/model.py:56-60`, 매 층 `h = h + t_emb`).
-- `return_trajectory`가 `ddim_sample`/`ddim_encode`에 이미 존재 (리스트 반환,
-  dataclass 아님) — `metrics/trajectory.py`의 `Trajectory`로 감싸는 어댑터
-  (`from_ddpm`)가 이 리스트를 입력으로 받는 형태가 됨.
-- `Schedule` 필드 전체, `make_schedule`/`NoiseSchedule` 시그니처: `ddpm/schedule.py:77-169`.
-  `alphas_cumprod` 길이 = T (T+1 아님), `sqrt_alphas_cumprod`는 실제 필드로 존재,
-  단조 비증가는 `scripts/schedule_sanity.py:79-80`에서 이미 assert.
-- `data/toy.py`: `get_toy_distribution(name, n_samples=1000, random_state=None, **kwargs)`,
-  반환은 `(n_samples, 2)` float32 numpy 배열, 좌표 대략 [-1,1] 스케일
-  (`x /= np.abs(x).max()`로 정규화). 매번 새로 샘플링하는 함수형 API — 고정 데이터셋 아님.
-  FM 학습 루프에서 매 스텝 `get_toy_distribution(...)` 호출로 새 배치를 뽑으면 됨.
+---
 
-## Phase 1 산출물 체크리스트 (시그니처는 스펙 원문 참조, 여기 재기술 안 함)
-- [ ] `flow/__init__.py`, `flow/path.py` (`LinearPath`)
-- [ ] `flow/model.py` — B-4 승인안: Option A wrapper, `T`를 생성자 인자로 노출
-      (하드코딩 금지), 방향 관련 주석 필수
-- [ ] `flow/training.py` (`train_flow_matching`)
-- [ ] `flow/sampling.py` (`euler_sample`, `extrapolation_diagnostic`)
-- [ ] `flow/nonparametric.py` (`KNNVelocityField`, h는 스윕으로 결정 — 논문 값 h=1 그대로 쓰지 말 것)
-- [ ] `flow/reflow.py` (`generate_pairs`, `reflow`)
-- [ ] `metrics/trajectory.py` (`Trajectory`, `from_flow`, `from_ddpm`)
-- [ ] `metrics/straightness.py` (`straightness`, `length_ratio`, `extrapolation_drift`,
-      **`step_cv`** — C-2 추가 지표, 원 스펙에는 없음)
-- [ ] `metrics/__init__.py` 확장 — B-1: 순수 추가만, 그리고 noise floor 함수를
-      `scripts/exp_steps.py:41-53`에서 `metrics/`로 승격 + `exp_steps.py`가 import하도록 교체
-- [ ] `ddpm/sampling.py`: `make_tau`에 `schedule=None` 키워드 전용 인자 추가(B-3),
-      `alpha_uniform`은 **√ᾱ** 기준 등간격(B-2, ᾱ 기준 아님). `ddim_sample`/`ddim_encode`가
-      자기 schedule을 전달하도록 수정. 기존 `linear`/`quadratic` 경로 무변경.
-- [ ] 체크포인트 네이밍: B-6 — `flow_{dist}_seed{seed}.pth`,
-      `flow_{dist}_k{k}_{mode}_seed{seed}.pth`
+## 코드 확인 결과 (근거 file:line, 이름 추측 금지 원칙 적용)
 
-## 진행 중 반드시 지킬 것
-- 새 `exp_*.py`는 print 외에 `{out_dir}/{script_name}_results.json` 저장 필수 (B-7)
-- Phase 2(`fm_sanity.py`, `regression_fm.py`)는 서브에이전트에 위임 금지 (B-8-3) — 메인
-  세션에서 직접 작성/실행
-- 서브에이전트를 쓸 경우 스펙을 요약해서 프롬프트에 넣지 말고, 두 스펙 파일을 직접
-  읽으라고 지시할 것 (B-8-2)
-- 수정 후 매번 `python -m scripts.regression_test` 통과 확인
+### 1. `vae/cache.py` — `load_latent_cache`
+- 시그니처: `load_latent_cache(path: str, flatten: bool = False)` (`vae/cache.py:52`)
+- 반환값: `(latents, meta)` — `latents`는 `flatten=False`면 `(N,4,H,W)`, `flatten=True`면
+  `(N, C*H*W)` (`vae/cache.py:62-77`). `meta`는 **dict** (dataclass가 아니라 `asdict()`된 것,
+  `vae/cache.py:49`).
+- `LatentCacheMeta` 필드 (`vae/cache.py:23-36`): `scaling_factor: Optional[float]`,
+  `latent_mean: Optional[list]`, `latent_std: Optional[list]` 모두 실제로 존재.
+  **실측 확인** (`assets/vae_latents_B.pt`를 직접 `torch.load`해서 확인함):
+  ```
+  latents.shape = (5000, 4, 16, 16), dtype=float32
+  meta['scaling_factor'] = 0.19370857608652983   # 스칼라 1개 (채널별 아님)
+  meta['latent_mean']    = [4.0028, -1.8964, 1.7900, 1.3192]   # 채널별 4개, RAW(비스케일) 값
+  meta['latent_std']     = [4.8767, 5.8799, 4.0151, 3.7897]    # 채널별 4개, RAW 값
+  ```
+  README (d)절 표(579-583행)와 정확히 일치. `assets/vae_latent_config.json`도 동일 값을
+  `per_channel_mean`/`per_channel_std`/`scaling_factor` 키로 중복 보관 (커밋됨, `.pt`는
+  `.gitignore`로 제외됨 — `.gitignore` 확인함, `*.pt`/`*.pth` 라인 존재).
+  **중요**: `scaling_factor`는 전역 스칼라 1개이지 채널별이 아니다. `latent_mean`은 raw
+  latent 스케일(스케일링 적용 전) 기준 채널별 평균이다. 이 둘을 섞어 쓸 때 스케일이
+  안 맞을 수 있으니 아래 "설계 결정 2" 참고.
 
-## 검증 기준
-- [x] `python -m scripts.regression_test` 통과 (기존 동작 무변경 확인) — 제가 직접 + verifier 에이전트가
-      독립적으로(git diff 기반) 재확인, PASS. `max|diff|=2.934039e-04`, README (a) 값과 동일.
-- [x] `exp_steps.py` floor 승격 후 재실행 값이 README (b)절 수치와 일치 — `frechet=6.94e-05,
-      energy=1.90e-04, mmd=2.74e-05` (n=1000), README (c) `0.00007/0.00019/0.00003`와 일치.
-- [x] `python -m scripts.fm_sanity` — PASS (14초). (a) Gaussian 해석해 대조: VelocityNet
-      mean relerr 0.075(<0.12), KNN h={1.0,0.5,0.3,0.2}에서 단조 감소(0.053→0.050),
-      h=0.05는 유한 pool로 인한 분산 지배 영역이라 별도 명시(assert 안 함, 측정만).
-      (b) 3×3 표(C-3) 전부 통과 — 가속 직선 straightness reldiff 1e-6, 반원 4e-7 등.
-      (c) kNN direct/ratio: t∈{0.1,0.5,0.9}에서 tight 일치, **t=0.99는 spec 가정과 달리
-      크게 어긋남(reldiff 0.86, h를 0.02까지 줄여도 0.24) — 1/(1-t) 증폭이 문서화된 대로
-      실제로 심각하다는 실측 결과, loose sanity bound만 assert, README caveat 후보.**
-- [x] `python -m scripts.regression_fm` — PASS (17초). round-trip 불변성 OK, S=1 Euler가
-      데이터 평균 근처로 수렴(mean|diff|=0.072, std ratio=0.24) OK, weak collapse ratio=0.23(>0.02
-      floor) OK, strong analytic t-dependence shape relerr=0.114(<0.3) OK. B-5(t 양자화 없음)
-      런타임에서도 간접 재확인됨(FM이 실제로 t에 반응하며 학습됨).
-- [ ] 측정①/측정② 분리 실행, 예측①~④ 대조 결과 명시 — **Phase 3, 아직 시작 안 함**
+### 2. `flow/training.py` — `train_flow_matching`
+- 시그니처 (`flow/training.py:19-21`):
+  ```python
+  train_flow_matching(model, data_sampler, *, steps, batch_size, lr,
+                       weight_decay=0.0, seed=0, t_eps=0.0, log_every=500)
+  ```
+- `data_sampler` 계약: `callable(batch_size) -> Tensor` shape `(batch_size, data_dim)`
+  (`flow/training.py:35-37`). **`data_dim`은 어디에도 하드코딩되어 있지 않다** — 전부
+  `data_sampler`가 반환하는 텐서의 shape에서 자연히 결정됨.
+- loss 계산 (`flow/training.py:62-69`): `x0_noise = torch.randn_like(x1_data)` —
+  **zero-mean 가정이 코드 레벨로 실제로 존재함을 확인**. `x1_data`(latent)가 채널별로
+  mean이 0이 아니면(README (d)절 caveat, ch0 mean=4.00 ≈ 자기 std 4.88), 노이즈(zero-mean)와
+  데이터(off-center)를 직접 짝짓는 인터폴레이션 `xt = t*x1_data + (1-t)*x0_noise`이
+  이 불일치를 그대로 학습 목표에 반영하게 됨 — 스펙 17행이 지적한 문제가 코드로 실측 확인됨.
+- 반환값: `losses` — **step별 loss를 담은 list[float]를 실제로 반환함** (`flow/training.py:59,75,79`),
+  로깅만 하는 게 아님. smoke test에서 loss 감소를 확인할 때 이 반환값을 그대로 쓰면 됨.
 
-## 3-B(v5) 완료
-- §1: τ 재배치 라인 종료, negative result로 확정(제3의 τ 변형 시도 안 함).
-- §2 수렴 통제(`exp_convergence.py`): 20000스텝까지 찍어봐도 DDPM 곡선이 깔끔하게 평탄해지지
-  않음(노이즈 진동, 4-16e-3 밴드), FM은 훨씬 낮고 안정적(3e-4~2e-3대). 판정: "DDPM이 아직
-  수렴 중"으로 자동 분류됐지만 실제로는 단조감소가 아니라 진동 — **3-B 학습 예산을
-  20000스텝으로 확정**하고 FM 우세 중 일부가 수렴 차이일 수 있다는 caveat 유지.
-- §3 reflow(`exp_reflow.py`, k=0..5, 3 train seed, 744초):
-  - **예측⑥ 확인, 예상보다 강함**: length_ratio가 k=1에서 이미 1.86→1.00으로 거의 완전히
-    곧아짐(k=2~5는 ~1.0000-1.0007로 포화).
-  - **예측⑦ reflow_k(MLP)에서는 미확인**: e_chord_sq가 k=1~5 동안 거의 flat(0.753→0.759,
-    단조감소 아님). **knn_k에서는 확인**: 0.601→0.325로 깨끗하게 단조감소(Thm 3.5와 정확히
-    일치). MLP는 length_ratio 기준 k=1에서 이미 포화돼 transport cost를 더 못 줄이고,
-    kNN은 이론대로 계속 줄임 — 이것 자체가 "이론 vs 신경망 근사오차" 분리의 핵심 증거.
-  - **예측⑧ 부분 확인, 패턴이 다름**: reflow_k는 k=1에서 분포지표가 크게 좋아진 뒤(S=1
-    frechet 0.32→0.002, ~160배) **S=1/S=1000 둘 다 k=2~5에서 안정적으로 유지**(악화 없음).
-    knn_k는 k=1에서 크게 좋아진 뒤 **S=1/S=1000 둘 다 k=2~5에서 계속 악화**(S=1000 frechet
-    k1=9.2e-3→k5=5.6e-2, 6배 악화) — 원 예측("작은 S는 개선, 큰 S만 악화")과 다르게 실제로는
-    **kNN만 전반적으로 악화되고 MLP는 안정적**이라는 정반대에 가까운 패턴.
-  - **예측⑨ 확인(e_chord_sq 기준)**: length_ratio는 둘 다 k=1에서 포화돼 구분 안 되지만,
-    e_chord_sq는 knn이 계속 감소 vs MLP는 정체 — "이론 거동 vs 근사오차"의 분리가
-    선명하게 나타남(원래 예측한 것보다 훨씬 극적).
-  - **예측⑩ 확인**: longer_k(대조군)는 length_ratio가 k 내내 1.7~1.9 밴드에서 요동만
-    치고 체계적 하락 없음 — **reflow 고유 효과가 실재함**(추가 학습만으로는 안 곧아짐).
-  - 누적 비용(추정, sample-forward 단위): k=5 기준 reflow_k 3.56M, longer_k 2.56M,
-    knn_k 1.0M(학습 없음, forward만). knn이 가장 싸고 예측⑨의 가치가 가장 큼(스펙이
-    맞았음, 3-4절 참고).
-  - 코드 buglet: `cost` dict가 누적이 아니라 매 k에 동일한 marginal 값을 기록하는 버그
-    발견 — 보고서의 비용표는 수기로 재계산한 값 사용, JSON의 `cost` 필드는 신뢰하지 말 것.
+### 3. `flow/model.py` — `VelocityNet` / `ddpm/model.py` — `MLPDenoiser`
+- `VelocityNet.__init__(self, base_model: nn.Module, t_scale: int)` (`flow/model.py:43-61`) —
+  `t_scale`은 **기본값 없음, 필수 인자** (임베딩 인덱스 스케일, `T-1` 전달 관례,
+  `scripts/train_toy_fm.py:60`가 `t_scale=TIMESTEPS-1`로 사용하는 게 실례).
+- `MLPDenoiser.__init__(self, data_dim=2, time_embed_dim=32, hidden_dim=128, num_layers=4)`
+  (`ddpm/model.py:24`) — **`data_dim`은 생성자 인자일 뿐 코드 어디에도 하드코딩 안 됨**
+  (`input_proj = nn.Linear(data_dim, hidden_dim)`, `output_proj = nn.Linear(hidden_dim, data_dim)`,
+  `ddpm/model.py:36,44`). 2D toy 기본값(`hidden_dim=128, num_layers=4`)은 그대로 latent에도
+  적용 가능하지만 아래 파라미터 수 비교대로 용량 부족 위험이 있음.
 
-## 3-A′(v4) 완료
-- `angle_uniform` tau_type 추가(`ddpm/sampling.py`, 순수 추가, regression_test 재확인 PASS).
-  phi=arccos(sqrt(ab)) 등간격, len(tau)==S 확인(linear/cosine 둘 다).
-- §2-3 진단(`scripts/_step_profile_diagnostic.py`, S=20): linear는 변위분산이 데이터 끝에
-  몰림(기하 모델과 일치). **alpha_uniform·angle_uniform 둘 다 변위분산이 노이즈 끝에 몰림**
-  (첫 스텝 변위 0.58/0.91로 압도적) → **판정: pred_x0 증폭이 주범, 기하 모델 아님.**
-  원인: √ᾱ/φ를 등간격으로 만들려면 노이즈 끝(그 근처에서 √ᾱ가 거의 안 변함) 근처에서
-  code-index를 크게 건너뛰어야 하고, 그 도약이 pred_x0 불안정 지점과 겹침.
-- 예측②′(angle_uniform의 step_cv < linear): **미확인**. 전 S에서 alpha_uniform보다도 더 나쁨.
-- 예측①(재정정): straightness 확인(fm 0.40≪ddim 1.37). **Theorem 3.5 보너스 확인**: fm의
-  E‖z1-z0‖²가 ddim보다 유의하게 낮음(0.82 vs 0.86) — length_ratio 역전은 현이 더 많이
-  줄어든 결과, transport cost 자체는 FM이 실제로 더 낮음.
-- 예측③ 3-gap: 셋 다 실패 방향 — gap(linear→angle_uniform), gap(linear→alpha_uniform) 둘 다
-  음수(분포지표 S=10 기준: ddim 0.0282 vs alpha_uniform 0.0539 vs angle_uniform 0.0906 —
-  둘 다 linear보다 나쁨). "속도 성분 회수"라는 원래 분해 틀 자체가 이 세팅에서 성립 안 함.
-- §3(S=1000 통제점): **격차가 유지됨**(fm frechet 0.0018 vs ddim 0.0125, S=100과 거의 동일) →
-  작은 S에서의 fm 우세 중 상당 부분이 **모델 수렴 차이**이지 샘플러/경로 덕만은 아님.
-  이후 보고에서 "FM 경로가 좋다"를 "FM이 이 학습 예산에서 더 잘 수렴했다"와 분리해서 쓸 것.
-- §4 서술 교정: "FM은 S=1에서 붕괴 없음" 표현 폐기 — floor(7e-5) 대비 0.28은 4000배,
-  FM도 붕괴한다(조건부 평균으로, 논문 Fig5 N=1과 일치). 정확한 표현: "DDIM은 파국적으로
-  붕괴(125-130), FM도 붕괴하지만 정도가 450배 덜함(0.28) — 논문 Table 1(a) 1-스텝
-  결과(1-RF 378 vs VP-ODE 451, 둘 다 나쁨)와 같은 구조."
-- 다음 단계: 3-B(reflow)를 예측①의 length_ratio 하락(Thm 3.7 검증)을 위한 필수 실험으로
-  승격. arclength tau_type은 angle_uniform으로 대체되어 폐기(README에 "닫힌 형태로
-  대체됨"으로 명시할 것, 미실행으로 남기지 말 것).
+**파라미터 수 실측** (`MLPDenoiser` 실제 인스턴스화해서 `sum(p.numel())`로 계산):
 
-## 3-A 완료 (exp_curvature.py + exp_fm_steps.py)
-- 학습: `scripts/train_toy_fm.py` 신규(DDPM `train_toy.py`와 설정 일치: steps=5000,
-  batch=256, lr=1e-3, 고정 풀 2000개). `flow_two_moons_seed{0,1,2}.pth` 3개 학습, 각각
-  t-의존성(collapse) 검사 통과(ratio 0.26-0.36, floor 0.02).
-- **버그 발견+수정**: `ddim_sample`이 내부적으로 자체 tau를 계산해서 `tau_clip_start`가
-  실제 샘플링에 반영 안 되고 있었음(라벨링용 tau만 따로 계산해서 불일치). `ddim_sample`/
-  `ddim_encode`에 `tau_clip_start`, `return_tau` 키워드 전용 인자 추가(순수 추가)로 해결.
-  고친 뒤 cosine+alpha_uniform의 진짜 극단적 수치 불안정(S=20에서 straightness=66만!)이
-  드러남 — clip=0.01로 6.2까지 완화. v2 B-2가 예견한 위험이 실측으로 확인됨.
-- 예측①: straightness는 확인(fm 0.40 ≪ ddim 1.37), **length_ratio는 미확인**(fm 1.87 >
-  ddim 1.70, 반대 방향). 부분 확인.
-- 예측②: **미확인, 반대 방향**. length_ratio는 예측대로 불변(diff 0.0006≪floor). 하지만
-  step_cv는 alpha_uniform이 ddim보다 전 S에서 유의하게 **더 나쁨**(예: S=20 1.56 vs 0.76).
-  분포지표(exp_fm_steps)에서도 같은 방향으로 재현(S=10: frechet 0.054 vs 0.028) — 두
-  독립 측정이 같은 결론이라 우연이 아닐 가능성 높음. 원인 미상, Phase 4 caveat 후보.
-- 예측③ 분해는 예측②가 반대 방향이라 "속도 성분/곡률 성분이 둘 다 양수"라는 전제가
-  깨짐 — gap(ddim→alpha_uniform)이 음수라 원래 형태의 분해 불가. 있는 그대로 보고.
-- 예측④: 확인(ddpm length_ratio 134 ≫ ddim/fm ~1.7-1.9).
-- 예측⑤: 전반부 확인(S=1 최선=fm). 후반부 **미확인**(S=100에서도 fm이 floor의 50배
-  이상 격차로 ddim보다 계속 나음 — README (b)의 "S≥50에서 뭉개짐" 패턴이 FM 비교에는
-  적용 안 됨).
-- **추가 발견(예상 밖)**: S=1,2에서 DDIM(선형/alpha_uniform 둘 다)이 파국적으로 붕괴
-  (frechet 125-130). FM은 S=1에서도 0.28 수준— 붕괴 없음. S=2에서 ddim과
-  ddim_alpha_uniform이 정확히 같은 값인 건 버그 아니라 n_steps=2일 때 두 tau_type이
-  구조적으로 같은 두 endpoint([0,T-1])로 수렴하기 때문(확인함).
-- 실행시간: exp_curvature 110s, exp_fm_steps 37s (예산 10분 대비 여유 큼).
-- 스펙 이탈: (1) arclength tau_type(선택 항목) 미구현 — 시간 예산상 보류, Phase 4에
-  "미실행"으로 명시할 것. (2) alpha_uniform의 length_ratio/straightness를 측정①
-  표에는 없지만 예측② 검증을 위해 S=1000에서 추가 계산함(2-3 규칙과 3절 표 사이의
-  긴장을 이렇게 해석).
+| data_dim | hidden_dim | num_layers | 파라미터 수 |
+|---|---|---|---|
+| 2 (기존 2D toy 기준선) | 128 | 4 | 87,426 |
+| 1024 | 128 | 4 | 350,080 |
+| 1024 | 256 | 4 | 862,976 |
+| 1024 | 384 | 4 | 1,539,712 |
+| 1024 | **512** | **4** | **2,380,288** |
+| 1024 | 512 | 6 | 2,905,600 |
+| 1024 | 768 | 4 | 4,552,960 |
 
-## v3.1 preflight 결정 사항
-- **from_ddpm ts 중복 = 케이스 (b)**(실측 max|Δx|≈0.02, 무해한 중복 아님). `ts=(T-1-tau)/T`
-  (sentinel은 tau=-1 취급)로 매핑 수정 완료 — `metrics/trajectory.py`. 실제 궤적에서
-  straightness 변화: S=10 1.82→1.91(+4.9%), S=1000 1.43→1.45(+1.3%) — 블로커는 아니었지만
-  실제로 정보가 버려지고 있었던 게 맞음. `regression_fm.py`의 관련 assert `>=0`→`>0` 원복.
+`data_dim`을 2→1024로만 올리고 `hidden_dim=128`을 그대로 두면 파라미터는 4배 늘지만
+(입/출력 projection만 커짐), **은닉층 자체는 여전히 128폭 병목**이다 — 1024차원 데이터가
+매 층 128차원으로 눌렸다 펴지는 구조라 용량 부족(underfit) 위험이 스펙이 지적한 그대로
+실측 근거로도 뒷받침됨. → 설계 결정 3 참고.
 
-## v3/v2.1 감사 처리 결과 (Phase 2→3 게이트, PASS)
-- 감사①(방향): 의미 검사 통과(xs[0].std=0.98, abs(xs[-1]).max=0.94). 구조 검사에서 zero-length
-  gap 1개 발견(tau[0]=0 항등 → ts=1.0 중복) — 버그 아님, 이미 `from_ddpm` CAVEAT에 문서화됨.
-  v2.1 감사 스크립트 제안(`np.diff(ts)>0` strict)이 이 문서화된 동작보다 엄격해서 그대로 쓰면
-  실패 — `>=0`로 정정해 보고.
-- 감사②(√ᾱ 기준, **게이트**): CV(d sqrt_ab)=0.0053 vs CV(d ab)=0.566(linear)/0.573(cosine) —
-  통과. len(tau)==S 전부(S∈{5,10,20,50,100}×{linear,cosine}) 통과. `--tau-clip-start` 미구현
-  발견 → `ddpm/sampling.py`에 순수 추가(keyword-only, default None)로 지금 구현, regression_test
-  재확인 PASS.
-- 감사③(실제 dt_i 사용, **게이트**): 통과. 균등ts→straightness=0, 비균등ts→straightness=1.967
-  (동일 위치, ts만 다름). length_ratio는 양쪽 다 1.0 (ts 불변 확인).
-- 감사④(step_cv 축 순서): 통과(0.287228, 버그값 0.522182와 명확히 구분). `fm_sanity.py`에
-  영구 편입 완료.
-- v3 1-3 스펙 정정 반영: kNN direct/ratio 일치 검증 범위를 t≤0.9로 축소(기존 t≤0.99는 근거
-  부족했음, 사용자가 직접 정정), t∈{0.9,0.95,0.99,0.999}에서의 발산을 측정값으로 기록
-  (0.085/0.152/0.740/8.348). `KNNVelocityField` 기본 h를 실측 최적점 0.2로 변경, docstring에
-  pool=20000/m=200 의존성 명시.
-- 미보고 3항목: noise floor 재실행값 이미 보고(README (c)와 일치), `metrics/__init__.py`
-  before(6)/after(+8) 목록 이미 보고, `euler_sample` 기본값 `t_max=1.0, final_extrapolate=False`
-  확인(`flow/sampling.py` 시그니처).
+### 4. `flow/sampling.py` — `euler_sample`
+- 시그니처 (`flow/sampling.py:17-18`):
+  `euler_sample(model, x0_noise, *, S, t_max=1.0, return_trajectory=False, final_extrapolate=False)`.
+- `data_dim`에 대한 가정 없음 — 전부 `x0_noise.shape`에서 유도 (`z = x0_noise`,
+  `torch.full((z.shape[0], 1), ...)`, `flow/sampling.py:55-60`). 반환 shape은
+  `x0_noise.shape`와 동일. **latent용으로 수정 없이 그대로 재사용 가능**, 스펙 33행
+  "기존 ODE 샘플러 재사용"과 일치.
 
-## Phase 2에서 나온 캐비어트 (Phase 4 Notes에 반영할 것)
-- kNN `ratio` 형태는 spec의 "t≤0.99에서 일치" 가정과 달리 t=0.99 근처에서 실제로 크게
-  어긋난다(1/(1-t) 증폭이 유한 h/유한 pool에서 이론보다 심하게 나타남). `direct`가 기본값인
-  이유가 실측으로도 확인됨.
-- KNN 대역폭 h는 무조건 작을수록 좋은 게 아니라 이 pool 크기(20000)/m(200)에서 h≈0.15-0.2
-  부근이 최적이고, 그 아래로 줄이면 분산이 지배해 오차가 다시 증가함 (bias-variance
-  tradeoff, 유한 표본의 자연스러운 결과). `exp_reflow.py`의 h 스윕(Phase 3)에서 같은 패턴이
-  재현되는지 확인 필요.
+### 5. `vae/pretrained.py` — 디코더 인터페이스
+- `decode(vae, latents) -> images_01` (`vae/pretrained.py:110-124`): 입력은
+  `(N, 4, H/8, W/8)` **raw(스케일 안 된) latent** — `encode()`가 반환하는 것과 같은 단위.
+  내부적으로 `vae.decode(latents).sample`(→ `[-1,1]`) 후 `from_vae_output`으로 `[0,1]`
+  변환(클램프 없음, `vae/pretrained.py:73-86`).
+- **latent은 flatten 안 된 `(N,4,H,W)` 형태로 넣어야 함** — FM 파이프라인은 flatten된
+  `(N,1024)`로 학습/샘플링하므로, decode 직전에 반드시 `.reshape(N,4,16,16)`으로
+  되돌려야 함 (안 하면 `vae.decode`가 shape 에러를 내거나 조용히 틀린 shape으로 깨짐).
+- 스케일 규약: `[0,1]` 이미지 스케일이 이 프로젝트 전역 규약, VAE 인코더/디코더 경계에서만
+  `[-1,1]` 사용 (README 492-495행 NOTATION, `vae/pretrained.py:5-13` docstring과 일치 확인).
+
+### 6. `assets/vae_latents_B.pt`, `assets/vae_latent_config.json` — 존재 확인
+둘 다 실제로 존재하며 내용은 위 "1."에서 실측한 그대로. latent 개수 5000, shape
+`(5000,4,16,16)`, `scaling_factor=0.19370857608652983`.
+
+### 7. 기존 sanity 스크립트 스타일 (`scripts/vae_sanity.py` 기준, 가장 최근/가장 근접한 선례)
+- `argparse` + `python -m scripts.xxx` 실행 (`scripts/vae_sanity.py:6,31-35`).
+- 개별 `check_*()` 함수, 각각 `assert`와 함께 **왜 그 threshold인지 주석으로 근거 남김**
+  (예: `PSNR_THRESHOLD_DB = 28.0`은 실측 36.18dB에서 ~8dB 마진 뺀 것, `scripts/vae_sanity.py:16-25`).
+  통과 시 `print(f"[PASS] ...")`, `main()`에서 순서대로 호출 후 마지막에 종합 메시지.
+- `scripts/train_toy_fm.py`(체크포인트 저장 스크립트 선례)는 `torch.save(model.state_dict(), ...)`,
+  loss curve는 `ddpm.utils.plot_loss_curve` + `plt.savefig(...)` 패턴 사용
+  (`scripts/train_toy_fm.py:66-69`).
+
+---
+
+## 설계 결정 (근거 포함, 최종 세부값은 implementer 재량)
+
+### 결정 1 — `scale_only` / `scale_and_center` toggle은 새 모듈 `vae/latent_transform.py`에 구현
+
+**`vae/cache.py`를 확장하지 않고 새 모듈을 만든다.** 근거:
+- `vae/cache.py`의 자체 docstring이 이미 명시적으로 "raw latents stay the single source of
+  truth"라는 설계 원칙을 선언함 (`vae/cache.py:6-10`) — 전처리 로직을 섞으면 이 원칙이 깨짐.
+- 전처리는 **forward(정규화)와 inverse(역변환) 한 쌍**이 항상 같이 다녀야 안전한데
+  (스펙 21행 "역변환을 빠뜨리면 조용히 이상해지는 버그"), 이 쌍을 캐시 I/O 코드와
+  분리해두면 결정 4의 순서 실수를 훨씬 눈에 띄게 만들 수 있음.
+- `vae/` 패키지 안에 두는 이유: 이 변환은 latent의 `meta`(scaling_factor, latent_mean) 계약에
+  강하게 결합돼 있고, decode 파이프라인(`vae/pretrained.py`)과도 짝을 이뤄야 하므로
+  `flow/`보다 `vae/`에 두는 게 자연스러움 (Week 5가 이미 `vae/`를 "새 패키지"로 연 선례를 따름).
+
+**제안 시그니처** (구현자가 그대로 쓰거나 조정):
+```python
+def normalize_latents(latents_raw, meta, mode: str) -> torch.Tensor:
+    """mode in {"scale_only", "scale_and_center"}.
+    latents_raw: (N, C, H, W) — flatten 되기 전 형태로 받을 것 (아래 결정 4 참고)."""
+
+def denormalize_latents(latents_norm, meta, mode: str) -> torch.Tensor:
+    """normalize_latents의 정확한 역변환."""
+```
+
+### 결정 2 — centering에 쓸 mean은 raw-scale `meta["latent_mean"]`을 그대로 사용해도 수학적으로 안전함 (스칼라 scaling_factor 덕분)
+
+`scaling_factor`가 **채널별이 아니라 전역 스칼라 1개**이므로 (위 "1." 실측 확인),
+"스케일링 먼저 → mean 빼기"(스펙 19행 문구)와 "mean 빼고 → 스케일링"은 대수적으로 동일하다:
+```
+(raw - mean) * sf  ==  raw*sf - mean*sf
+```
+따라서 구현은 어느 순서로 짜도 무방하지만(관례상 `(raw - mean) * scaling_factor`가 더
+읽기 쉬움), **역변환은 반드시 반대 순서**여야 함 → 결정 4.
+
+### 결정 3 — 네트워크 크기: `hidden_dim=512, num_layers=4` (2,380,288 파라미터)를 권고, 근거는 위 표
+
+- `data_dim`을 2→1024로 늘리기만 하고 `hidden_dim=128`을 유지하면 입/출력 projection만
+  커지고 은닉층 폭은 그대로 128 — 1024차원 latent가 4배 좁은 통로를 매 층 통과하는 구조.
+- `hidden_dim=512`는 2D-toy 기준선(87,426) 대비 **~27배** 파라미터, 은닉층 폭도
+  128→512로 **4배** 넓어져 `data_dim` 증가(512배, 2→1024)를 부분적으로 흡수함.
+- CPU-only 환경이므로 학습 스텝 시간을 **smoke run에서 먼저 측정**하고(이 프로젝트의
+  "측정 먼저" 원칙), 너무 느리면 384(1.54M) 또는 256(0.86M)으로 낮추는 것을 권장.
+  최종 값은 implementer가 정하되, **결정 근거(파라미터 수, 측정한 스텝 시간)를
+  README에 반드시 남길 것**.
+- `num_layers`는 기본값 4를 유지 권장 (깊이보다 폭이 이번 병목의 원인이라는 진단과 일치).
+
+### 결정 4 — decode 역변환 순서 (정확히 이 순서, 반대로 하면 안 됨)
+
+**스케일 역변환 → centering 역변환** 순서 (forward가 `(raw-mean)*sf`였다면, inverse는
+`normalized/sf + mean` — 나눗셈이 덧셈보다 먼저):
+
+```
+forward (scale_and_center): normalized = (raw - mean) * scaling_factor
+inverse                   : raw        = normalized / scaling_factor + mean
+
+forward (scale_only): normalized = raw * scaling_factor
+inverse             : raw        = normalized / scaling_factor
+```
+
+파이프라인 전체 순서 (1-3):
+1. `euler_sample(...)`로 나온 샘플은 `(N, 1024)` — **flatten된 정규화 latent**.
+2. `.reshape(N, 4, 16, 16)`으로 **먼저 unflatten** (VAE 디코더가 spatial shape을 요구하므로).
+3. `denormalize_latents(...)`로 위 inverse 공식 적용 → raw latent 복원.
+4. `vae.pretrained.decode(vae, raw_latents)` 호출 → `(N,3,H,W)` `[0,1]` 이미지.
+
+**주의(flatten 순서 함정)**: `meta["latent_mean"]`은 채널별 4개 값이다. `(N,4,16,16)`을
+`.reshape(N,-1)`로 flatten하면 순서는 `c*H*W + h*W + w`(채널 우선, PyTorch 기본 row-major)이므로,
+평균을 **flatten된 1024 벡터에 직접 빼려면** 채널별 값을 `repeat_interleave(H*W)`해서
+1024개로 늘려야 함 — 실수하기 쉬움. **권장: `normalize_latents`/`denormalize_latents`는
+반드시 `(N,C,H,W)` 형태에서 동작하게 만들고(`mean`을 `(1,C,1,1)`로 reshape해서 자연 broadcast),
+flatten은 그 변환이 끝난 뒤 FM 파이프라인에 넘기기 직전에만 수행할 것.** 즉:
+```
+raw (N,4,16,16) → normalize (still N,4,16,16) → flatten → FM 학습/샘플링 → unflatten → denormalize → decode
+```
+
+### 결정 5 — `flow/training.py` 등 기존 코드 확장: **필요 없음, 그대로 재사용**
+
+직접 코드를 읽어 확인한 결과 (위 "2.","3.","4." 참고), `flow/training.py`,
+`flow/model.py`, `ddpm/model.py`, `flow/sampling.py`, `flow/path.py` 어디에도
+`data_dim=2`나 2D 전용 가정이 하드코딩돼 있지 않다 — 전부 `data_sampler`/입력 텐서의
+실제 shape을 따라간다. README (g)절의 주장(637-639행)이 코드 레벨로 재확인됨.
+**→ Phase 1은 새 스크립트/새 모듈만 추가하고, 기존 `flow/`, `ddpm/`, `vae/pretrained.py`,
+`vae/cache.py`는 한 줄도 수정하지 않는다.** (스펙 6행의 "왜 수정이 필요했는지 README에
+남길 것" 요구사항은 이번 Phase 1에는 해당 사항 없음 — 수정이 없었다는 사실 자체를
+README에 남길 것.) 2D toy 경로는 애초에 건드리지 않으므로 깨질 여지가 없다.
+
+### 결정 6 — 체크포인트/출력 파일 네이밍
+
+기존 관례(`flow_{dist}_seed{seed}.pth`, `scripts/train_toy_fm.py:65-70`)를 그대로 확장:
+
+| 산출물 | 경로 패턴 |
+|---|---|
+| FM 체크포인트 | `assets/flow_latent_{mode}_seed{seed}.pth` (`mode` = `scale_only` \| `scale_and_center`) |
+| loss curve | `assets/flow_loss_latent_{mode}_seed{seed}.png` |
+| 생성+디코딩된 이미지 그리드 | `assets/ldm_samples_{mode}_seed{seed}.png` |
+
+Phase 1의 smoke run(sanity check)은 결과를 영구 저장할 필요 없음(체크포인트 저장은
+Phase 2 본 학습부터) — `scripts/vae_sanity.py`처럼 stdout `[PASS]`/`[FAIL]`만 출력.
+
+---
+
+## Phase 1 산출물 체크리스트
+
+- [ ] `vae/latent_transform.py` (신규) — `normalize_latents`, `denormalize_latents`,
+      `mode in {"scale_only", "scale_and_center"}`, 기본값 `scale_and_center`
+      (zero-mean 정합성 근거를 docstring에 남길 것, 스펙 20행).
+- [ ] `scripts/train_latent_fm.py` (신규, `scripts/train_toy_fm.py` 패턴 따름) —
+      `load_latent_cache(..., flatten=False)` → `normalize_latents` → flatten →
+      `data_sampler` 구성 → `MLPDenoiser(data_dim=1024, hidden_dim=<결정3 참고>)` →
+      `VelocityNet(base, t_scale=...)` → `train_flow_matching(...)` → 체크포인트/loss
+      curve 저장(결정 6 네이밍). `--mode {scale_only,scale_and_center}` argparse 옵션 필수
+      (Phase 2 ablation에서 재사용).
+- [ ] `scripts/generate_latent_samples.py` (신규) — 체크포인트 로드 →
+      `euler_sample` → unflatten → `denormalize_latents` → `vae.pretrained.decode` →
+      이미지 저장(결정 6 네이밍). sanity check 스크립트가 import해서 재사용할 수 있게
+      핵심 로직을 함수로 분리해둘 것 (e.g. `generate_and_decode(model, meta, mode, n, S)`).
+- [ ] `scripts/latent_fm_sanity.py` (신규, `scripts/vae_sanity.py` 스타일) — 아래
+      "Phase 1 sanity check assert 목록" 그대로 구현, `python -m scripts.latent_fm_sanity` 실행.
+- [ ] README에 `## Week 6 — LDM (Latent Space Generation)` 섹션 추가 (Phase 1 부분만,
+      Phase 2는 "다음 단계, 미시작"으로 명시), (g)절 인터페이스 계약이 실제로 수정 없이
+      맞았는지 확인 결과 포함.
+
+## Phase 1 sanity check assert 목록 (`scripts/latent_fm_sanity.py`)
+
+1. **Shape 무결성 (smoke run 전 구간)**: 캐시 로드(`(5000,4,16,16)`) → `normalize_latents`
+   (shape 불변 확인) → flatten(`(5000,1024)`) → `data_sampler(batch_size)`가
+   `(batch_size,1024)` 반환하는지 → `MLPDenoiser(data_dim=1024,...)` forward 성공 →
+   `train_flow_matching(..., steps=~200~500)`이 shape 에러 없이 끝까지 도는지.
+2. **Loss 감소**: `train_flow_matching`이 반환하는 `losses`(list[float])에서, 초반
+   구간 평균(e.g. 처음 10%)과 후반 구간 평균(e.g. 마지막 10%)을 비교해
+   `mean(losses[-k:]) < mean(losses[:k])`를 assert (짧은 smoke run이라 완만한 margin 사용,
+   `regression_test.py`류의 "실측값 대비 느슨한 bound" 관례를 따를 것).
+3. **생성 latent 유한성**: `euler_sample(model, randn(...), S=~20)` 결과에
+   `torch.isfinite(latents).all()` assert (NaN/Inf 없음).
+4. **디코딩 이미지 값 범위**: `denormalize_latents` → `vae.pretrained.decode` 결과에
+   `torch.isfinite(images).all()`과, 과도한 발산이 없는지(e.g. `images.abs().max()`가
+   합리적 상한 이내 — 클리핑 전 값이므로 정확히 `[0,1]`은 아니어도 되지만 폭주는 안 됨)
+   assert.
+5. **역변환이 실제로 효과가 있는지 직접 확인**: 같은 샘플링된 latent를
+   (a) `denormalize_latents` 적용 후 decode한 결과와
+   (b) `denormalize_latents`를 **생략하고** 바로 decode한 결과를 비교,
+   두 결과가 유의미하게 다름을 assert (e.g. `(img_a - img_b).abs().mean()`이 0에 가깝지
+   않음) — "역변환이 무의미한 코드가 아님"을 스펙 45행 요구사항 그대로 실측 확인.
+
+**이 5가지가 전부 통과해야 Phase 1 완료로 보고한다.** 실패 시 원인을 README에 남기고
+고칠 수 있으면 고친 뒤 재확인 (스펙 47행).
+
+---
+
+## 검증 기준 (verifier가 이 기준으로 확인)
+
+- [ ] `vae/latent_transform.py`의 `normalize_latents`/`denormalize_latents`가 서로 정확한
+      역함수 관계인지 (round-trip: `denormalize(normalize(raw)) == raw`, 부동소수 오차
+      이내) — 두 모드(`scale_only`, `scale_and_center`) 모두.
+- [ ] `scale_and_center`가 기본값으로 설정돼 있고, 그 이유가 코드 주석 + README에 남아있는지.
+- [ ] `flow/`, `ddpm/`, `vae/cache.py`, `vae/pretrained.py` 기존 파일이 **수정되지 않았는지**
+      (git diff 또는 파일 비교로 확인 — 결정 5에 따라 수정 불필요하다고 판단했으므로).
+- [ ] 2D toy 경로(`scripts/train_toy_fm.py`, `python -m scripts.regression_fm`,
+      `python -m scripts.fm_sanity`)가 여전히 통과하는지 (회귀 없음 확인).
+- [ ] `python -m scripts.latent_fm_sanity` 전체 통과 (위 5개 assert).
+- [ ] decode 역변환 순서(스케일 역변환 → centering 역변환)가 코드에 정확히 그 순서로
+      구현됐는지, flatten/unflatten 위치가 결정 4의 순서(정규화는 `(N,C,H,W)`에서,
+      flatten은 그 이후)를 따르는지.
+- [ ] 체크포인트/이미지 파일이 결정 6의 네이밍 컨벤션을 따르는지.
+
+## 가정
+- `MLPDenoiser`/`VelocityNet`의 정확한 `hidden_dim` 최종값은 implementer가 smoke run
+  스텝 시간을 측정한 뒤 결정 — 기본 권고는 `hidden_dim=512, num_layers=4` (결정 3).
+- Phase 1의 smoke run 스텝 수(200~500)와 배치 크기는 CPU 스텝 시간 실측 후 implementer가
+  구체적 값을 정함 — "수백 스텝"이라는 스펙 문구(41행) 범위 내에서 자유.
+- `euler_sample`의 smoke-run `S`(스텝 수)는 20 정도를 제안 — Phase 1은 파이프라인 정합성
+  확인이 목적이지 샘플 품질 확인이 아니므로 크게 중요하지 않음.
+- `t_scale`(VelocityNet 생성자 인자)은 기존 관례를 따라 `999`(`TIMESTEPS-1`, T=1000) 사용을
+  제안 — latent FM도 continuous-time이므로 이 값 자체가 결과에 큰 영향은 없음
+  (`flow/model.py:29-40`의 DIRECTION CAVEAT 참고).
+
+---
+
+## 다음 단계 — Phase 2 (아직 시작 안 함, 목차만)
+
+Phase 1 sanity check 통과 확인 + 사용자 승인 후 별도 브리핑 예정. 스펙 원문
+(`WEEK6_LDM_SPEC.md` 57-97행) 참고:
+
+- 2-1. 본 학습 + loss curve + 샘플 grid 시각화
+- 2-2. Latent centering ablation (`scale_only` vs `scale_and_center`, `metrics/frechet.py` 재사용)
+- 2-3. 픽셀 vs latent 비교 (스텝 타임 측정 먼저 → 옵션 A/B 결정)
+- 2-4. Latent 궤적 곡률 (`metrics/trajectory.py`, `metrics/straightness.py` 재사용)
+- Phase 2 선택 항목 (DDPM-latent, U-Net 백본, VQ-f4 재현, latent reflow) — 필수 항목 완료 후
+  시작 전 별도 확인 필요

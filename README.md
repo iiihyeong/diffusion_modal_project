@@ -704,6 +704,150 @@ This VQ-f4 checkpoint is **not** used for Week 6 caching — `vae/pretrained.py`
 **Not run**: latent smoothness injection (optional item 3) and the tiny MNIST VAE (optional item
 4) — user selected only the f=4/VQ-vs-KL comparison; these two were not requested.
 
+## Week 6 — LDM (Latent Space Generation)
+
+Goal: connect Week 5's cached VAE latents to Week 4's Flow Matching backbone and actually generate
+images from noise through latent space, instead of pixel space. **This section covers Phase 1 only
+(implementation + sanity-check verification)** — Phase 2 (real training, centering ablation, pixel-
+vs-latent comparison, trajectory curvature) has not been started; see "Phase 2 (not started)" below.
+
+### (a) Existing code required no modification
+
+`flow/training.py`, `flow/model.py`, `flow/sampling.py`, `flow/path.py`, `ddpm/model.py`,
+`vae/cache.py`, and `vae/pretrained.py` were all read directly (not assumed) to check whether
+Week 5's (g) interface-contract claim actually holds. It does: `train_flow_matching`'s
+`data_sampler(n) -> (n, data_dim)` contract, `MLPDenoiser`'s `data_dim` constructor argument, and
+`euler_sample`'s shape-agnostic Euler step are all genuinely derived from the input tensor's shape
+at runtime, not hardcoded to 2 anywhere in those files. **All of Week 6 Phase 1 is new files only**
+(`vae/latent_transform.py`, `scripts/train_latent_fm.py`, `scripts/generate_latent_samples.py`,
+`scripts/latent_fm_sanity.py`) — zero lines changed in `flow/`, `ddpm/`, `vae/cache.py`, or
+`vae/pretrained.py`. This also means the 2D-toy path (`scripts/train_toy_fm.py`,
+`python -m scripts.fm_sanity`, `python -m scripts.regression_fm`) could not have regressed, and
+both were re-run to confirm: both still `PASS` unchanged.
+
+### (b) Latent preprocessing (`vae/latent_transform.py`) — the Week 5 (d) zero-mean caveat
+
+Week 5 (d) measured that this dataset's cached latents are **not** zero-mean per channel (channel
+0's mean 4.00 is comparable to its own std 4.88) and flagged this as a caveat for Week 6 to decide
+on. `flow/training.py`'s training objective pairs `x0_noise = torch.randn_like(x1_data)` (zero-mean
+Gaussian) against `x1_data` every step — if `x1_data` is off-center, that mismatch is baked directly
+into the interpolation `xt = t*x1_data + (1-t)*x0_noise` and its regression target.
+
+`vae/latent_transform.py` implements this as a toggle:
+
+```python
+normalize_latents(latents_raw, meta, mode)    # "scale_only": raw * scaling_factor
+                                                # "scale_and_center": (raw - mean) * scaling_factor
+denormalize_latents(latents_norm, meta, mode)  # exact inverse, in the OPPOSITE order:
+                                                # normalized / scaling_factor (+ mean, if centered)
+```
+
+**`scale_and_center` is the default** — the more defensible choice given the zero-mean training
+assumption above, but this is a hypothesis, not yet a verified result; Phase 2's ablation (2-2,
+not started) is what actually tests whether it helps. `scale_only` remains available via
+`--mode scale_only` for exactly that comparison.
+
+**Shape discipline (the flatten-order trap)**: both functions operate on `(N, C, H, W)` latents,
+never on an already-flattened `(N, C*H*W)` vector. `meta["latent_mean"]` is 4 per-channel values;
+reshaped to `(1, C, 1, 1)` it broadcasts correctly against `(N, C, H, W)`. Flattening first would
+require `repeat_interleave(H*W)` to realign the per-channel mean with the channel-major flatten
+order (`c*H*W + h*W + w`) — easy to get subtly wrong. The pipeline order is fixed as: cache
+`(N,4,16,16)` → `normalize_latents` (still `(N,4,16,16)`) → flatten → FM train/sample → unflatten →
+`denormalize_latents` → `vae.pretrained.decode`.
+
+### (c) Latent FM training (`scripts/train_latent_fm.py`)
+
+Follows `scripts/train_toy_fm.py`'s pattern (fixed-pool, resample-by-index `data_sampler`,
+`VelocityNet(MLPDenoiser(...), t_scale=999)`, `train_flow_matching`) but on the flattened,
+normalized latent cache instead of 2D toy data.
+
+**Network size — measured, not assumed.** Going from `data_dim=2` to `data_dim=1024` while leaving
+`hidden_dim=128` (the 2D-toy default) unchanged only widens the input/output projections; the
+hidden layers themselves stay a 128-wide bottleneck for 1024-dim data. Parameter counts by
+`hidden_dim` (`num_layers=4` fixed):
+
+| `data_dim` | `hidden_dim` | params |
+|---|---|---|
+| 2 (2D-toy baseline) | 128 | 87,426 |
+| 1024 | 128 | 350,080 |
+| 1024 | 256 | 862,976 |
+| 1024 | **512** | **2,380,288** |
+| 1024 | 768 | 4,552,960 |
+
+**Chose `hidden_dim=512, num_layers=4`** (2,380,288 params, ~27x the 2D-toy baseline): the hidden
+layer widens 128→512 (4x), partially absorbing the 512x increase in `data_dim` (2→1024), while
+`num_layers` stays at 4 (depth wasn't diagnosed as the bottleneck). **Step-time measured before
+committing to this size** (this project's "measure first" convention): 300 steps at
+`batch_size=64` took ~3.0-3.6s on this machine (CPU-only, ~10-12ms/step) — comfortably fast, so no
+further reduction to 384/256 was needed. `--hidden-dim`/`--num-layers` remain CLI overrides for
+Phase 2 if a different size turns out to matter.
+
+Checkpoints save `{state_dict, mode, data_dim, hidden_dim, num_layers, t_scale, cache_path}` (not
+just a bare `state_dict`) so `scripts/generate_latent_samples.py` can rebuild the exact architecture
+without the caller having to remember/guess it.
+
+### (d) Generation + decode pipeline (`scripts/generate_latent_samples.py`)
+
+`generate_and_decode(model, meta, mode, n, S, ...)` is the reusable core (imported directly by
+`scripts/latent_fm_sanity.py`, not reimplemented there): `euler_sample` → unflatten to
+`(n, 4, 16, 16)` **before** denormalizing → `denormalize_latents` (scale-inverse then
+centering-inverse — the exact reverse order of the forward transform, not "add mean then divide") →
+`vae.pretrained.decode` → `(n, 3, H, W)` `[0,1]`-nominal images (unclamped, matching
+`vae/pretrained.py`'s own convention). `scripts/generate_latent_samples.py --ckpt <path>` saves an
+image grid to `assets/ldm_samples_{mode}_seed{seed}.png`.
+
+### (e) Phase 1 sanity checks (`scripts/latent_fm_sanity.py`) — all 5 required asserts pass
+
+Smoke run: 300 steps, `batch_size=64`, `hidden_dim=512, num_layers=4` (same architecture as (c)'s
+production default, not a scaled-down stand-in), `S=20` Euler steps for sampling — a pipeline-
+correctness check, not a quality check. Actual output (`python -m scripts.latent_fm_sanity`, `mode`
+defaults to `scale_and_center`):
+
+```
+mode=scale_and_center  smoke config: steps=300 batch_size=64 hidden_dim=512 num_layers=4
+
+(1) shape integrity
+[PASS] shape integrity: cache(5000, 4, 16, 16) -> normalize (unchanged) -> flatten(5000, 1024) -> sampler(64, 1024) -> forward(64, 1024)
+[PASS] train_flow_matching completed 300 steps with no shape error (3.6s, 12.1ms/step)
+
+(2) loss decrease
+[PASS] loss decreased: first 30-step mean 1.7287 -> last 30-step mean 1.5764 (threshold 1.6768)
+
+(3) generated latent finiteness / (4) decoded image value range
+[PASS] generated latents finite: shape (8, 4, 16, 16), min=-4.265 max=4.733
+[PASS] decoded image finite and bounded: shape (8, 3, 128, 128), min=-0.389 max=1.355 (bound 50.0)
+
+(5) inverse transform matters
+[PASS] inverse transform has a real effect: mean|denorm - no_denorm| = 0.2990 (floor 0.001)
+
+All Week 6 Phase 1 latent-FM sanity checks passed.
+```
+
+`--mode scale_only --seed 1` was also run as a second check (both preprocessing modes exercise the
+same code path): loss 1.8072 → 1.6084 (also passes its threshold), inverse-transform diff 0.2917 —
+same qualitative result, no mode-specific breakage.
+
+Threshold justification (same "loose bound around a real measurement" convention as
+`scripts/vae_sanity.py`'s PSNR threshold): the loss-decrease margin (`late_mean < early_mean *
+0.97`) is set well below the ~8.7% drop actually measured on this exact smoke config, so it absorbs
+seed variance without passing a genuinely flat/broken training loop; the inverse-transform-matters
+floor (`1e-3` mean absolute pixel difference) is set far below the ~0.30 actually measured, since
+`scaling_factor` alone is a >5x rescale and `scale_and_center` additionally shifts by a per-channel
+mean comparable to that channel's own std — skipping the inverse transform is not a subtle bug.
+
+No failures were hit, so there was nothing to fix or record as a negative result for Phase 1.
+
+### Phase 2 (not started)
+
+Phase 1's sanity gate passed, but per `WEEK6_LDM_SPEC.md`'s explicit instruction ("여기서 멈추고
+보고할 것" / TASK_BRIEF.md's scope note), Phase 2 was not started pending user confirmation to
+proceed. Scope, for reference (`WEEK6_LDM_SPEC.md` section "Phase 2"): 2-1 real training run + loss
+curve + sample grid, 2-2 `scale_only` vs `scale_and_center` centering ablation (via
+`metrics/frechet.py`), 2-3 pixel-space vs latent-space step-time comparison, 2-4 latent trajectory
+curvature (`metrics/trajectory.py`/`metrics/straightness.py`); plus optional items (DDPM-on-latent,
+U-Net backbone, VQ-f4 latent reproduction, latent reflow) gated on the required items finishing
+first.
+
 ## Notes / caveats
 
 - **Training loss is not comparable across schedules.** Changing the
@@ -858,6 +1002,16 @@ python -m scripts.vae_sanity --cache assets/vae_latents_B.pt
 
 # Week 5 optional: confounded VQ-f4 vs KL-f8 reconstruction comparison
 python -m scripts.vae_vq_vs_kl --n-samples 64
+
+# Week 6 Phase 1: train a Flow Matching model on cached VAE latents
+python -m scripts.train_latent_fm --mode scale_and_center --seed 0
+
+# Week 6 Phase 1: sample latents from a checkpoint, decode, save an image grid
+python -m scripts.generate_latent_samples --ckpt assets/flow_latent_scale_and_center_seed0.pth
+
+# Week 6 Phase 1: assert-based sanity checks (shape integrity, loss decrease,
+# latent finiteness, decoded image range, inverse-transform-matters)
+python -m scripts.latent_fm_sanity --mode scale_and_center
 ```
 
 ## References
