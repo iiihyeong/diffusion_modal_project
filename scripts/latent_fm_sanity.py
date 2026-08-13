@@ -4,8 +4,8 @@ same spirit as `scripts/vae_sanity.py`: individual `check_*()` functions,
 concrete thresholds justified by a real prior measurement where possible,
 `[PASS]`/`[FAIL]`-style stdout.
 
-Five checks, matched 1:1 to TASK_BRIEF.md's "Phase 1 sanity check assert
-목록":
+Six checks. The first five are matched 1:1 to TASK_BRIEF.md's "Phase 1
+sanity check assert 목록":
     1. shape integrity through cache -> normalize -> flatten -> sampler ->
        forward -> a full (short) train_flow_matching run
     2. loss actually decreases over the smoke run
@@ -13,6 +13,18 @@ Five checks, matched 1:1 to TASK_BRIEF.md's "Phase 1 sanity check assert
     4. decoded images are finite and don't diverge
     5. denormalize_latents has a real, measurable effect on the decoded
        image (i.e. it isn't a no-op / silently skipped)
+    6. normalize_latents/denormalize_latents round-trip to the identity,
+       for both VALID_MODES -- added after Phase 1 verification, because
+       Phase 1's verifier confirmed this by hand (a one-off REPL check),
+       and this project's whole point of *_sanity.py/regression_*.py
+       scripts (see schedule_sanity.py, regression_test.py) is that a
+       one-off confirmation doesn't protect against someone editing
+       vae/latent_transform.py next month and silently breaking the
+       inverse. Check 4's IMAGE_ABS_MAX_BOUND does NOT catch a reversed
+       inverse-transform order (confirmed by deliberately breaking it
+       during Phase 1 verification -- the decoder just produces a
+       different-but-still-bounded image), so round-trip correctness
+       needed its own permanent assert rather than relying on check 4.
 
 This is a smoke run (a few hundred steps) for pipeline correctness, not a
 quality check -- see scripts/train_latent_fm.py for the real training run.
@@ -28,7 +40,7 @@ from ddpm.model import MLPDenoiser
 from flow.model import VelocityNet
 from flow.training import train_flow_matching
 from vae.cache import load_latent_cache
-from vae.latent_transform import normalize_latents, VALID_MODES, DEFAULT_MODE
+from vae.latent_transform import normalize_latents, denormalize_latents, VALID_MODES, DEFAULT_MODE
 
 # Smoke-run hyperparameters. Measured on this machine (CPU-only): hidden_dim=512,
 # batch_size=64, 300 steps took ~3s (~10ms/step, see this week's README section)
@@ -71,6 +83,13 @@ IMAGE_ABS_MAX_BOUND = 50.0
 # denormalize feeds the decoder latents off by a large, non-subtle amount, so
 # 1e-3 is a loose floor, not a tight one.
 INVERSE_TRANSFORM_MIN_DIFF = 1e-3
+
+# denormalize_latents(normalize_latents(x)) round-trip tolerance. Phase 1
+# verification measured max|diff| = 9.5e-7 (scale_only) / 1.9e-6
+# (scale_and_center) in float32 -- 1e-4 is a loose bound well above that
+# float32-noise level, same "loose bound around a real measurement"
+# convention as the rest of this file.
+ROUND_TRIP_ATOL = 1e-4
 
 
 def parse_args():
@@ -207,6 +226,28 @@ def check_inverse_transform_matters(images_a: torch.Tensor, images_b: torch.Tens
           f"(floor {INVERSE_TRANSFORM_MIN_DIFF})")
 
 
+def check_round_trip(latents_raw: torch.Tensor, meta: dict):
+    """denormalize_latents(normalize_latents(x)) must reconstruct x, for
+    BOTH VALID_MODES -- regardless of which --mode this run was invoked
+    with. Cheap (no training involved), so there's no reason to only cover
+    the one mode in use; a future edit to vae/latent_transform.py could
+    just as easily break the mode this run *isn't* exercising. Uses the
+    cache's own real meta (scaling_factor / latent_mean), not synthetic
+    values, so this is exercising the actual Phase 1 pipeline's numbers."""
+    x = latents_raw[:64]
+    for mode in VALID_MODES:
+        x_norm = normalize_latents(x, meta, mode=mode)
+        x_recon = denormalize_latents(x_norm, meta, mode=mode)
+        max_diff = (x_recon - x).abs().max().item()
+        assert max_diff < ROUND_TRIP_ATOL, (
+            f"round-trip failed for mode={mode!r}: max|denormalize(normalize(x)) - x| = "
+            f"{max_diff:.2e} >= {ROUND_TRIP_ATOL:.0e} -- normalize_latents/denormalize_latents "
+            f"are no longer exact inverses"
+        )
+        print(f"[PASS] round-trip identity (mode={mode}): max|diff| = {max_diff:.2e} "
+              f"(bound {ROUND_TRIP_ATOL:.0e})")
+
+
 def main():
     args = parse_args()
     torch.manual_seed(args.seed)
@@ -231,6 +272,10 @@ def main():
 
     print("(5) inverse transform matters")
     check_inverse_transform_matters(images_a, images_b)
+    print()
+
+    print("(6) normalize/denormalize round-trip (both modes)")
+    check_round_trip(latents_raw, meta)
     print()
 
     print("All Week 6 Phase 1 latent-FM sanity checks passed.")
