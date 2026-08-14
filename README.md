@@ -83,6 +83,17 @@ estimates) that are much harder to inspect once the data is images.
       see Week 5 (h)
 - [ ] Optional: latent smoothness injection, tiny MNIST VAE — not selected by user, not run
 
+**Week 6 — LDM (latent-space generation)**
+- [x] Latent preprocessing toggle, `scale_only`/`scale_and_center` (`vae/latent_transform.py`)
+- [x] Flow Matching trained directly on cached VAE latents (`scripts/train_latent_fm.py`)
+- [x] Generation + decode pipeline back to images (`scripts/generate_latent_samples.py`)
+- [x] Phase 1 sanity checks, 6 asserts incl. round-trip regression (`scripts/latent_fm_sanity.py`)
+- [x] Real training run (20000 steps x 3 seeds) + qualitative sample grids
+- [x] Latent-centering ablation — negative result, no significant difference (`scripts/exp_latent_centering.py`)
+- [x] Pixel-space vs. latent-space step-time measurement + trained pixel-space FM comparison (`scripts/exp_pixel_vs_latent_steptime.py`, `scripts/train_pixel_fm.py`)
+- [x] Latent vs. pixel trajectory curvature (`scripts/exp_latent_curvature.py`)
+- [ ] Optional: DDPM-on-latent / U-Net backbone / VQ-f4 reproduction / latent reflow — not selected
+
 **Stretch**
 - [ ] U-Net backbone for image data
 
@@ -707,9 +718,11 @@ This VQ-f4 checkpoint is **not** used for Week 6 caching — `vae/pretrained.py`
 ## Week 6 — LDM (Latent Space Generation)
 
 Goal: connect Week 5's cached VAE latents to Week 4's Flow Matching backbone and actually generate
-images from noise through latent space, instead of pixel space. **This section covers Phase 1 only
-(implementation + sanity-check verification)** — Phase 2 (real training, centering ablation, pixel-
-vs-latent comparison, trajectory curvature) has not been started; see "Phase 2 (not started)" below.
+images from noise through latent space, instead of pixel space. **Phase 1** (implementation +
+sanity-check verification) and **Phase 2** (real training, centering ablation, pixel-vs-latent
+comparison, trajectory curvature) are both complete — see (a)-(e) for Phase 1, (f)-(i) for Phase 2.
+Phase 2's optional items (DDPM-on-latent, U-Net backbone, VQ-f4 reproduction, latent reflow) were
+not selected/started — see "Phase 2 selected items (not started)" at the end of this section.
 
 ### (a) Existing code required no modification
 
@@ -796,7 +809,7 @@ centering-inverse — the exact reverse order of the forward transform, not "add
 `vae/pretrained.py`'s own convention). `scripts/generate_latent_samples.py --ckpt <path>` saves an
 image grid to `assets/ldm_samples_{mode}_seed{seed}.png`.
 
-### (e) Phase 1 sanity checks (`scripts/latent_fm_sanity.py`) — all 5 required asserts pass
+### (e) Phase 1 sanity checks (`scripts/latent_fm_sanity.py`) — all 6 required asserts pass
 
 Smoke run: 300 steps, `batch_size=64`, `hidden_dim=512, num_layers=4` (same architecture as (c)'s
 production default, not a scaled-down stand-in), `S=20` Euler steps for sampling — a pipeline-
@@ -808,7 +821,7 @@ mode=scale_and_center  smoke config: steps=300 batch_size=64 hidden_dim=512 num_
 
 (1) shape integrity
 [PASS] shape integrity: cache(5000, 4, 16, 16) -> normalize (unchanged) -> flatten(5000, 1024) -> sampler(64, 1024) -> forward(64, 1024)
-[PASS] train_flow_matching completed 300 steps with no shape error (3.6s, 12.1ms/step)
+[PASS] train_flow_matching completed 300 steps with no shape error (3.2s, 10.7ms/step)
 
 (2) loss decrease
 [PASS] loss decreased: first 30-step mean 1.7287 -> last 30-step mean 1.5764 (threshold 1.6768)
@@ -819,6 +832,10 @@ mode=scale_and_center  smoke config: steps=300 batch_size=64 hidden_dim=512 num_
 
 (5) inverse transform matters
 [PASS] inverse transform has a real effect: mean|denorm - no_denorm| = 0.2990 (floor 0.001)
+
+(6) normalize/denormalize round-trip (both modes)
+[PASS] round-trip identity (mode=scale_only): max|diff| = 1.91e-06 (bound 1e-04)
+[PASS] round-trip identity (mode=scale_and_center): max|diff| = 3.81e-06 (bound 1e-04)
 
 All Week 6 Phase 1 latent-FM sanity checks passed.
 ```
@@ -833,20 +850,190 @@ Threshold justification (same "loose bound around a real measurement" convention
 seed variance without passing a genuinely flat/broken training loop; the inverse-transform-matters
 floor (`1e-3` mean absolute pixel difference) is set far below the ~0.30 actually measured, since
 `scaling_factor` alone is a >5x rescale and `scale_and_center` additionally shifts by a per-channel
-mean comparable to that channel's own std — skipping the inverse transform is not a subtle bug.
+mean comparable to that channel's own std — skipping the inverse transform is not a subtle bug;
+the round-trip tolerance (`1e-4`) sits well above the ~2-4e-6 float32-noise level actually measured
+in both modes.
 
-No failures were hit, so there was nothing to fix or record as a negative result for Phase 1.
+No failures were hit on the original 5 asserts, so there was nothing to fix at Phase 1 time. Check
+6 (round-trip) was added *after* Phase 1 was already verified and committed, in response to
+feedback that a one-off manual confirmation during verification isn't the same guarantee as a
+permanent regression check — matching this project's own `regression_test.py`/`schedule_sanity.py`
+convention of catching future breakage, not just today's correctness. It also documents why: check
+4's `IMAGE_ABS_MAX_BOUND` was confirmed (by deliberately reversing the inverse-transform order
+during Phase 1 verification) to **not** catch a reversed inverse order — it only catches gross
+divergence — so round-trip correctness needed its own dedicated, permanent assert rather than
+relying on check 4 to cover it.
 
-### Phase 2 (not started)
+### (f) Phase 2, 2-1: real training run + generation
 
-Phase 1's sanity gate passed, but per `WEEK6_LDM_SPEC.md`'s explicit instruction ("여기서 멈추고
-보고할 것" / TASK_BRIEF.md's scope note), Phase 2 was not started pending user confirmation to
-proceed. Scope, for reference (`WEEK6_LDM_SPEC.md` section "Phase 2"): 2-1 real training run + loss
-curve + sample grid, 2-2 `scale_only` vs `scale_and_center` centering ablation (via
-`metrics/frechet.py`), 2-3 pixel-space vs latent-space step-time comparison, 2-4 latent trajectory
-curvature (`metrics/trajectory.py`/`metrics/straightness.py`); plus optional items (DDPM-on-latent,
-U-Net backbone, VQ-f4 latent reproduction, latent reflow) gated on the required items finishing
-first.
+Same pipeline as Phase 1's sanity check, just at the real budget: `python -m scripts.train_latent_fm
+--mode scale_and_center --steps 20000 --seed {0,1,2}` (step time measured at ~8.55-10ms/step in
+Phase 1, so 20000 steps ≈ 3 min/seed — reused as-is, no new code needed), followed by
+`scripts.generate_latent_samples` for each checkpoint (`S=50` Euler steps).
+
+![latent FM samples, scale_and_center seed0](assets/ldm_samples_scale_and_center_seed0.png)
+
+**Qualitative read, stated plainly**: these do **not** look like CIFAR-10 photos — they read as
+loose, blurry color-blob textures with no recognizable objects. That is the expected outcome stated
+up front in `WEEK6_LDM_SPEC.md` ("완벽한 품질을 기대하는 건 아님"): a plain MLP (no convolutional
+or spatial inductive bias at all) trained on 5000 images for 20000 steps on a CPU is a tiny budget
+by LDM standards. What the samples *do* show: coherent, patch-scale color regions (not pure
+per-pixel static) — some spatial structure is being learned, just not enough to resolve into
+objects. (b)'s `--mode scale_only` checkpoints look qualitatively similar; no systematic quality
+difference was visible by eye, consistent with (g)'s quantitative negative result below.
+
+### (g) Phase 2, 2-2: latent-centering ablation — a negative result
+
+Tests whether Phase 1's default (`scale_and_center`) actually beats `scale_only`, per
+`WEEK6_LDM_SPEC.md`'s explicit instruction not to treat the Phase 1 choice as validated. New script
+`scripts/exp_latent_centering.py`: both modes' 3 train-seed checkpoints (reusing (f)'s
+`scale_and_center` checkpoints, training `scale_only`'s 3 seeds fresh at the identical 20000-step
+budget) are sampled (`N=2000`), `denormalize_latents`'d back to **raw latent space** (so both modes
+are compared against the one real distribution on equal footing, not against their own differently-
+centered normalized targets), and scored against the full 5000-latent cache with
+`metrics/frechet.py`/`metrics/divergence.py` (confirmed genuinely data-agnostic — pure numpy linear
+algebra, no dimensionality assumptions, works unchanged on 1024-dim flattened latents). Since
+`metrics/floor.py`'s `measurement_floor` is hardcoded to `data.toy`'s resamplable distributions, a
+local floor was computed instead by splitting the fixed 5000-latent cache into two disjoint
+2500-latent halves and scoring them against each other.
+
+| mode | frechet | energy | mmd |
+|---|---|---|---|
+| `scale_only` | 11290.79 ± 114.32 | 4.857 ± 0.106 | 0.00070 ± 0.00003 |
+| `scale_and_center` | 11304.42 ± 177.63 | 4.973 ± 0.263 | 0.00070 ± 0.00004 |
+| local floor (n=2500/side) | 1529.63 | 0.147 | 0.00080 |
+
+(Loose end: `scale_only` seed0/1's loss-curve PNGs are missing on disk — lost from an earlier
+interrupted training session before this experiment's checkpoints were reused. Not a correctness
+issue: this experiment scores checkpoints directly from their saved weights, not from loss
+history, and `scale_only` seed2 was retrained fresh with its loss curve intact for comparison.)
+
+**No significant difference on any of the three metrics** — every gap between the two modes'
+mean±std ranges overlaps (frechet gap 13.6 vs combined std 114-178; energy gap 0.116 vs combined std
+0.11-0.26; mmd gap ~0.00002, smaller than the measurement floor itself). Phase 1's `scale_and_center`
+default was chosen on a *plausible* zero-mean-training-objective argument, not a measured one — this
+ablation was exactly the test for that argument, and **it does not hold up**: at this training
+budget, centering the latents before training makes no measurable difference to how well the
+generated distribution matches the real one. Recorded here as a negative result rather than
+adjusted after the fact, matching this project's convention from Week 2 (c) and Week 4 (g).
+`scale_and_center` is kept as the default regardless (the zero-mean argument is still the more
+defensible *prior*, and switching defaults on a null result would be overfitting to this one budget/
+seed configuration) — but it should not be cited as "proven better" going forward.
+
+**Bug found and fixed during this experiment**: the Euler sampler occasionally produces a single
+non-finite (NaN) sample near the noise end of the trajectory (1/2000 generated latents, `scale_only`
+seed1, step 47/50 — consistent with the `pred_x0`-amplification-style instability this project
+already documented in Week 4 (e)/(g), just now observed in the FM/latent setting). One NaN row is
+enough to poison `np.cov`'s entire 1024x1024 covariance matrix, and `scipy.linalg.sqrtm`/
+`np.linalg.eigvalsh` do **not** fail fast on a NaN input — they were observed to churn for 50+
+minutes instead of erroring promptly. `generate_raw_flat` in `scripts/exp_latent_centering.py` now
+drops non-finite rows before scoring and logs how many were dropped (`n_gen_used` in the saved
+JSON) — silent and fast rather than an apparent hang. This is a real, rare (0.05%) sampler
+instability, not a metrics-code bug; it just interacted badly with an eigendecomposition that isn't
+robust to NaN input.
+
+### (h) Phase 2, 2-3: pixel-space vs. latent-space step time — measured, not assumed
+
+Per `WEEK6_LDM_SPEC.md`'s instruction, step time was measured *before* deciding between option A
+(full 128x128 resolution, matching the latent cache's source images exactly) and option B (reduced
+resolution, cheaper). New script `scripts/exp_pixel_vs_latent_steptime.py`, same architecture
+(`hidden_dim=512, num_layers=4`) as (f)'s latent model, only `data_dim` differs:
+
+| condition | data_dim | params | ms/step | vs. latent |
+|---|---|---|---|---|
+| latent (16x16x4) | 1,024 | 2,380,288 | 6.89 | 1.0x |
+| pixel option A (128x128x3) | 49,152 | 51,711,488 | 188.61 | 27.4x |
+| pixel option B (32x32x3, CIFAR-10 native) | 3,072 | 4,479,488 | 14.71 | 2.1x |
+
+Projected wall time for the actual comparison budget (20000 steps):
+
+| budget | latent | pixel A (128) | pixel B (32) |
+|---|---|---|---|
+| 1 seed | 2.3 min | **62.9 min** | 4.9 min |
+| 3 seeds | 6.9 min | 188.6 min (3.1h) | 14.7 min |
+
+Applying the pre-registered decision rule (single-seed 20000-step projection: ≤15min → full 3-seed
+budget, ≤90min → reduced 1-seed budget, >90min → abandon for option B): **62.9 minutes → OPTION A,
+REDUCED BUDGET.** Option A (the resolution that actually matches the latent cache's source images,
+avoiding a resolution-mismatch confound) was affordable at 1 seed, so it was used rather than
+falling back to option B — `python -m scripts.train_pixel_fm --resolution 128 --seed 0 --steps
+20000` was run to completion (loss 1.26 → ~1.07-1.08, plateauing well before step 20000, sampled
+step-log below).
+
+![pixel FM samples, res128 seed0](assets/pixel_fm_samples_res128_seed0.png)
+
+**Caveat this decision carries forward**: only 1 seed of pixel-space training exists (vs. latent's
+3), so (i)'s pixel-vs-latent comparison below has no pixel-side seed variance to report — its "floor"
+for the pixel side is necessarily 0 (`std` over `n_seeds=1`). This is the documented cost of the
+REDUCED BUDGET branch, not an oversight.
+
+### (i) Phase 2, 2-4: trajectory curvature, latent vs. pixel
+
+`scripts/exp_latent_curvature.py` reuses `metrics/trajectory.py`/`metrics/straightness.py` exactly
+as-is (no new metric code), fed `euler_sample(..., return_trajectory=True)` output — the same
+`S=1000` fixed-S convention Week 4 (f) established (never compare `length_ratio`/`straightness`
+across different `S`). Latent: `N=1000`, 3 train-seeds x 2 sampling-seeds (6 combos, training/
+sampling variance decomposition, same method as `exp_curvature.py`). Pixel: `N=20` — **not** the
+same `N` as latent, an unplanned but necessary deviation found while running this section (below).
+
+| | length_ratio | straightness (raw) | straightness (normalized) | step_cv |
+|---|---|---|---|---|
+| latent (N=1000, mean, train_std/sampling_std) | 1.0513 (0.0021/0.0004) | 44.52 (0.34/0.34) | 0.1547 (0.011/0.001) | 0.2579 (0.008/0.000) |
+| pixel res128 (N=20, 1 seed) | 1.0167 | 266.98 | 0.0375 | 0.1269 |
+
+| metric | verdict |
+|---|---|
+| `length_ratio` | **OPPOSITE, significant** — latent (1.0513) is *higher* than pixel (1.0167), diff 0.0346 above latent's own floor (0.0021) — pixel again the "straighter" side, not latent |
+| `straightness` (raw) | naively "CONFIRMED" — latent (44.52) is ~6x lower than pixel (266.98) — **but this comparison is invalid, see below** |
+| `straightness` (normalized) | **OPPOSITE, significant** — latent (0.1547) is *higher* (less straight) than pixel (0.0375), diff 0.1172 well above latent's own floor (0.011) |
+
+**This section's first draft used raw `straightness` and concluded "latent is straighter" — that
+conclusion was wrong, caught during verification, and is corrected here.** `metrics/straightness.py`
+says explicitly in its own docstring that raw `straightness` is *not* scale/dimension invariant, and
+that `normalize=True` exists specifically to be "comparable across datasets" — precisely the
+situation here, since pixel's `data_dim` (49,152) is 48x latent's (1,024). Raw `straightness` sums
+squared residuals over *all* dimensions, so a space with 48x more dimensions accumulates a much
+larger raw value almost by construction, independent of whether its trajectories are actually more
+curved per dimension. Once that scale/dimensionality confound is removed (`straightness_norm =
+straightness / mean‖z1-z0‖²`), **the result flips: pixel-space trajectories are the straighter
+ones, not latent's** — the opposite of the naive raw-number read, and the opposite of what the
+spec's own working hypothesis ("does latent space have straighter FM trajectories?") expected.
+
+Reported here as a genuine, unresolved surprise rather than smoothed over — matching this project's
+negative-result convention (Week 2 (c), Week 4 (g), and this week's own (g)) — with two honest
+caveats about how much weight to put on it: (1) the pixel side has only 1 trained seed (`N=20`
+samples, forced by the memory bug below) vs. latent's 3-seed/2-sampling-seed decomposition, so
+there is no pixel-side floor to compare `sig` against beyond `std=0.0` over a single point estimate
+— the diff (0.117) is ~11x latent's own `train_std` (0.011), which is suggestive but not the same
+statistical footing as (g)'s six-way comparison; (2) this is the *only* place in this project's
+metrics history that two spaces of very different `data_dim` have been compared with
+`straightness`, so there's no prior baseline for how much dimension-mismatch residual bias
+`normalize=True` actually removes in practice versus in theory. `length_ratio`'s own disagreement
+with raw `straightness` (in the *same* direction as `straightness_norm`, i.e. also not favoring
+latent) is at least corroborating, and is the same kind of apparent contradiction Week 4 (f) already
+documented for `ddim` vs `fm` (numerator/denominator both moving), not evidence this run is broken.
+**Net read: on the dimension-appropriate metric, this training budget's evidence points toward
+pixel-space FM trajectories being straighter than latent-space ones — tentatively, not
+conclusively.** No claim is made here about *why* (e.g., whether it's an artifact of the
+huge pixel/latent training-step-time asymmetry from (h), or a real geometric effect) — that would
+need a matched-budget follow-up, out of scope for this week.
+
+**Bug found and fixed during this experiment**: `euler_sample(..., return_trajectory=True)` keeps
+every one of the `S+1` intermediate states in memory. At latent's `N=1000, S=1000, data_dim=1024`
+this is ~4.1GB, which worked. Pixel's `data_dim` is 48x larger (49,152 vs 1,024) — running the exact
+same `N=1000` for pixel would need **~197GB** and segfaulted the process immediately (exit code
+139) on the first attempt. `PIXEL_N_SAMPLES=20` (documented in the script) keeps pixel's raw
+trajectory to ~3.7GB, with headroom for the 2-3x transient copies the metric functions make on top.
+This is why pixel's `N` differs from latent's in the table above — stated explicitly rather than
+silently mismatched, and it only affects each side's own sampling noise, not the shared `S=1000`
+convention the comparison actually depends on.
+
+### Phase 2 selected items (not started)
+
+Per `WEEK6_LDM_SPEC.md`, the four optional Phase 2 extensions (DDPM trained on latents for an FM
+comparison per Week 4 (f)/(i)'s method; a spatial U-Net backbone using the latent's native `(4,16,16)`
+shape instead of flattening; repeating 2-1~2-4 on Week 5's VQ-f4 latents; reflow in latent space) were
+not selected or started — the four required items (2-1~2-4) above are what was requested.
 
 ## Notes / caveats
 
@@ -1010,8 +1197,20 @@ python -m scripts.train_latent_fm --mode scale_and_center --seed 0
 python -m scripts.generate_latent_samples --ckpt assets/flow_latent_scale_and_center_seed0.pth
 
 # Week 6 Phase 1: assert-based sanity checks (shape integrity, loss decrease,
-# latent finiteness, decoded image range, inverse-transform-matters)
+# latent finiteness, decoded image range, inverse-transform-matters, round-trip)
 python -m scripts.latent_fm_sanity --mode scale_and_center
+
+# Week 6 Phase 2 (2-2): scale_only vs scale_and_center centering ablation
+python -m scripts.exp_latent_centering
+
+# Week 6 Phase 2 (2-3): measure pixel-vs-latent step time, decide option A/B
+python -m scripts.exp_pixel_vs_latent_steptime
+
+# Week 6 Phase 2 (2-3): train a Flow Matching model directly on CIFAR-10 pixels (no VAE)
+python -m scripts.train_pixel_fm --resolution 128 --seed 0 --steps 20000
+
+# Week 6 Phase 2 (2-4): latent (and, if a pixel checkpoint exists, pixel) trajectory curvature
+python -m scripts.exp_latent_curvature
 ```
 
 ## References
