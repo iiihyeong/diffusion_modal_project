@@ -1,0 +1,38 @@
+{
+  "bench_steps": 30,
+  "batch_size": 64,
+  "hidden_dim": 512,
+  "num_layers": 4,
+  "ms_per_step": {
+    "latent": 6.893301010131836,
+    "pixel_a_128": 188.61377239227295,
+    "pixel_b_32": 14.713327089945475
+  },
+  "ratio_to_latent": {
+    "pixel_a_128": 27.361894122285786,
+    "pixel_b_32": 2.134438503167016
+  },
+  "projected_minutes": {
+    "20000x3seed": {
+      "latent_min": 6.893301010131836,
+      "pixel_a_128_min": 188.61377239227295,
+      "pixel_b_32_min": 14.713327089945475
+    },
+    "20000x1seed": {
+      "latent_min": 2.297767003377279,
+      "pixel_a_128_min": 62.87125746409098,
+      "pixel_b_32_min": 4.904442363315158
+    },
+    "5000x3seed": {
+      "latent_min": 1.723325252532959,
+      "pixel_a_128_min": 47.15344309806824,
+      "pixel_b_32_min": 3.6783317724863687
+    }
+  },
+  "decision_thresholds_min": {
+    "full_budget_max": 15.0,
+    "reduced_budget_max": 90.0
+  },
+  "single_seed_20000step_projection_min_pixel_a": 62.87125746409098,
+  "decision": "OPTION A REDUCED BUDGET"
+}

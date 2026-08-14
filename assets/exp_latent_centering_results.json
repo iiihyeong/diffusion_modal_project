@@ -1,0 +1,105 @@
+{
+  "modes": [
+    "scale_only",
+    "scale_and_center"
+  ],
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "steps": 20000,
+  "n_gen": 2000,
+  "floor": {
+    "frechet": 1529.630295543077,
+    "energy": 0.1469882802257132,
+    "mmd": 0.0008,
+    "n_per_side": 2500
+  },
+  "records": [
+    {
+      "mode": "scale_only",
+      "seed": 0,
+      "n_gen_used": 2000,
+      "frechet": 11191.72637441009,
+      "energy": 4.985267277969058,
+      "mmd": 0.0007
+    },
+    {
+      "mode": "scale_only",
+      "seed": 1,
+      "n_gen_used": 1999,
+      "frechet": 11229.680630144843,
+      "energy": 4.725295050624084,
+      "mmd": 0.0007002501250625312
+    },
+    {
+      "mode": "scale_only",
+      "seed": 2,
+      "n_gen_used": 2000,
+      "frechet": 11450.970910376469,
+      "energy": 4.860193925606438,
+      "mmd": 0.0007
+    },
+    {
+      "mode": "scale_and_center",
+      "seed": 0,
+      "n_gen_used": 2000,
+      "frechet": 11168.260271266292,
+      "energy": 4.733242543912809,
+      "mmd": 0.0007
+    },
+    {
+      "mode": "scale_and_center",
+      "seed": 1,
+      "n_gen_used": 2000,
+      "frechet": 11189.68638014416,
+      "energy": 4.846271808246286,
+      "mmd": 0.0007
+    },
+    {
+      "mode": "scale_and_center",
+      "seed": 2,
+      "n_gen_used": 2000,
+      "frechet": 11555.32195710286,
+      "energy": 5.339142579206396,
+      "mmd": 0.0007
+    }
+  ],
+  "stats": {
+    "scale_only": {
+      "frechet": [
+        11290.792638310466,
+        114.31809572018
+      ],
+      "energy": [
+        4.85691875139986,
+        0.1061584815962729
+      ],
+      "mmd": [
+        0.0007000833750208437,
+        1.1791008524035626e-07
+      ]
+    },
+    "scale_and_center": {
+      "frechet": [
+        11304.422869504437,
+        177.62795135470174
+      ],
+      "energy": [
+        4.972885643788497,
+        0.2630614765984369
+      ],
+      "mmd": [
+        0.0007,
+        0.0
+      ]
+    }
+  },
+  "verdicts": {
+    "frechet": "NO SIGNIFICANT DIFFERENCE",
+    "energy": "NO SIGNIFICANT DIFFERENCE",
+    "mmd": "NO SIGNIFICANT DIFFERENCE"
+  },
+  "elapsed_sec": 216.26309275627136
+}

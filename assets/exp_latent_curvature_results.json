@@ -1,0 +1,70 @@
+{
+  "S_fixed": 1000,
+  "n_samples_latent": 1000,
+  "n_samples_pixel": 20,
+  "latent_train_seeds": [
+    0,
+    1,
+    2
+  ],
+  "latent_sampling_seeds": [
+    100,
+    101
+  ],
+  "latent": {
+    "length_ratio": {
+      "mean": 1.051280438899994,
+      "training_std": 0.0021487540447804434,
+      "sampling_std": 0.00036718448003133136
+    },
+    "straightness": {
+      "mean": 44.52210739035342,
+      "training_std": 0.33865029625319865,
+      "sampling_std": 0.3406941184812749
+    },
+    "straightness_norm": {
+      "mean": 0.15471057901817062,
+      "training_std": 0.010741193020628797,
+      "sampling_std": 0.0005528368499121
+    },
+    "step_cv": {
+      "mean": 0.25790851066509884,
+      "training_std": 0.007728369228566064,
+      "sampling_std": 0.0002194667855898539
+    }
+  },
+  "pixel": {
+    "length_ratio": {
+      "mean": 1.0166542530059814,
+      "std": 0.0,
+      "n_seeds": 1
+    },
+    "straightness": {
+      "mean": 266.9761396269517,
+      "std": 0.0,
+      "n_seeds": 1
+    },
+    "straightness_norm": {
+      "mean": 0.03752264388554803,
+      "std": 0.0,
+      "n_seeds": 1
+    },
+    "step_cv": {
+      "mean": 0.1268654614686966,
+      "std": 0.0,
+      "n_seeds": 1
+    }
+  },
+  "pixel_checkpoints": [
+    "assets\\flow_pixel_res128_seed0.pth"
+  ],
+  "pixel_resolutions": [
+    "128"
+  ],
+  "compare_verdicts": {
+    "length_ratio": "OPPOSITE (pixel straighter, significant)",
+    "straightness": "CONFIRMED (latent straighter)",
+    "straightness_norm": "OPPOSITE (pixel straighter, significant)"
+  },
+  "elapsed_sec": 252.76661324501038
+}
