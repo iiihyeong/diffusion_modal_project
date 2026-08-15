@@ -1000,12 +1000,19 @@ ones, not latent's** — the opposite of the naive raw-number read, and the oppo
 spec's own working hypothesis ("does latent space have straighter FM trajectories?") expected.
 
 Reported here as a genuine, unresolved surprise rather than smoothed over — matching this project's
-negative-result convention (Week 2 (c), Week 4 (g), and this week's own (g)) — with two honest
-caveats about how much weight to put on it: (1) the pixel side has only 1 trained seed (`N=20`
-samples, forced by the memory bug below) vs. latent's 3-seed/2-sampling-seed decomposition, so
-there is no pixel-side floor to compare `sig` against beyond `std=0.0` over a single point estimate
-— the diff (0.117) is ~11x latent's own `train_std` (0.011), which is suggestive but not the same
-statistical footing as (g)'s six-way comparison; (2) this is the *only* place in this project's
+negative-result convention (Week 2 (c), Week 4 (g), and this week's own (g)) — with three honest
+caveats about how much weight to put on it. The first two **compound rather than stack
+independently**: (1) the pixel side has only **1 trained seed**, period — this is not a new
+limitation introduced in this section, it is the direct, unavoidable consequence of (h)'s REDUCED
+BUDGET decision (188.61ms/step meant even 1 seed already cost ~63min; 3 seeds would have cost
+~3 hours) — so there is no training-seed variance for the pixel side at all, at any `N`. On top of
+that, (2) this section's *own* memory limit (below) forced pixel's trajectory sample count down to
+`N=20` (vs. latent's `N=1000`) even for that single seed. The result: pixel's reported numbers are
+one point estimate from one seed's `N=20` samples, with no floor to compare `sig` against beyond
+`std=0.0` over that single estimate — the diff (0.117) is ~11x latent's own `train_std` (0.011),
+which is suggestive but not the same statistical footing as (g)'s six-way comparison, and unlike
+(g) there is no cheap way to add pixel-side seeds to close that gap (each one costs another ~63min
+minimum, per (h)). Separately, (3) this is the *only* place in this project's
 metrics history that two spaces of very different `data_dim` have been compared with
 `straightness`, so there's no prior baseline for how much dimension-mismatch residual bias
 `normalize=True` actually removes in practice versus in theory. `length_ratio`'s own disagreement
