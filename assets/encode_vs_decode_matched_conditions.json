@@ -1,0 +1,9 @@
+{
+  "protocol": "batch_size=16, one warmup batch excluded, n=100 -- matches scripts/vae_bench.py exactly",
+  "encode_ms_per_image": 149.4,
+  "decode_ms_per_image": 378.2,
+  "ratio_decode_over_encode": 2.531459170013387,
+  "note": "run fresh in same session to fix the earlier unmatched-condition comparison (batch=16 vs batch=100-at-once, warmup vs no-warmup) flagged during review; direction confirmed unchanged, gap if anything larger under matched conditions",
+  "original_vae_bench_encode_ms": 183.4,
+  "original_decode_at_batch100_no_warmup_ms": 400.0
+}
