@@ -1035,6 +1035,151 @@ This is why pixel's `N` differs from latent's in the table above — stated expl
 silently mismatched, and it only affects each side's own sampling noise, not the shared `S=1000`
 convention the comparison actually depends on.
 
+### (j) Presentation follow-up: quality vs. compute, bypassing straightness's dimension mismatch
+
+(i)'s reversal (raw `straightness` said latent was straighter; `straightness_norm` said the
+opposite) came with two open questions that `straightness` alone can't answer. The first —
+is `N=20` on the pixel side actually reliable? — was checked cheaply first, no new training
+needed (`scripts/diag_straightness_n20_variance.py`): resampling latent's own stored `N=1000`
+trajectory down to `N=20`, 200 times, gives `straightness_norm` = 0.1421 ± 0.0136 (range
+0.109-0.179) — in 0/200 resamples did the estimate come anywhere near pixel's reported 0.0375
+(the closest, 0.109, is still ~2.9x higher). **`N=20` sampling noise cannot explain the reversal**,
+so it isn't investigated further here. The second, harder question is whether the reversal is a
+real geometric effect or a convergence artifact of comparing a 2.38M-param model against a
+51.7M-param model (**22x more parameters**, computed directly from (h)'s own params column:
+51,711,488 / 2,380,288 = 21.7x) trained for the *same* 20000 steps — structurally the same setup
+Week 4 (i) already showed can leave a model under-converged. `scripts/exp_quality_vs_compute.py`
+(new) sidesteps the dimension question entirely by asking straightness's actual proxy question
+directly: **does fewer sampling steps still give good image quality?**, scored in a space both arms
+share (`(N,3,128,128)` `[0,1]` images), so no dimension mismatch is possible. (The convergence
+question itself turned out to be answerable too, cheaply and without retraining — see the
+convergence-check paragraph below the caveats.)
+
+**Setup**: for `S in {1,5,10,20,50}`, `euler_sample` each arm's checkpoint (latent:
+`flow_latent_scale_and_center_seed0.pth`; pixel: `flow_pixel_res128_seed0.pth`), decode (latent
+only — `vae.pretrained.decode`; pixel already outputs pixels, just `from_vae_output`'d back to
+`[0,1]`), and score both against the same 500-image real reference (`CIFAR-10 -> 128x128`,
+`random_state=42`, the same pool this week's latent cache and pixel training both used) with
+`energy_distance`/`mmd` (`metrics/divergence.py`, unmodified, pairwise-distance based so
+dimension-agnostic — Fréchet was not usable here: a 49,152x49,152 covariance matrix is ~19.3GB).
+
+**MMD turned out to be uninformative at this dimensionality — measured, not assumed.** Before
+trusting it, `mmd(x, y)` was run on two independent draws of 49,152-dim uniform noise (same `n`
+as this experiment): result 0.04, not ~0. The default RBF bandwidth (`sigma=1.0`,
+`metrics/divergence.py`) is calibrated for much lower-dimensional data; at `d=49,152`, essentially
+every cross-pair's kernel value underflows to 0, so `mmd = kxx + kyy - 2*kxy` collapses to just
+the diagonal self-similarity term (`~1/n_x + 1/n_y`) — a constant that depends only on sample
+size, not on distribution similarity. This predicted the actual result exactly: **every single row
+of this experiment (both arms, all 5 `S` values) reports `mmd = 0.0120`**, bit-for-bit identical
+regardless of arm or step count. `energy_distance` has no such bandwidth parameter and does not
+saturate this way, so it is the metric actually used below; `mmd`'s constant value is kept in the
+saved JSON for transparency but not charted (a flat line carries no information).
+
+**Results** (`energy_distance` to real CIFAR-10, lower = better; `n_gen=100` per point):
+
+| S | latent (energy) | pixel (energy) | latent total sec (n=100) | pixel total sec (n=100) |
+|---|---|---|---|---|
+| 1 | 7.1347 | 16.7624 | 40.65 | 0.12 |
+| 5 | 6.4320 | 17.1940 | 40.66 | 0.30 |
+| 10 | 6.4606 | 17.8102 | 41.91 | 0.47 |
+| 20 | 6.5816 | 18.9025 | 39.51 | 0.94 |
+| 50 | 6.6673 | 20.3184 | 39.39 | 2.20 |
+
+![sample quality vs. Euler step count](assets/quality_vs_steps.png)
+![sample quality vs. wallclock cost](assets/quality_vs_wallclock.png)
+
+**Reported as measured, including the parts that complicate the hoped-for story:**
+
+1. **Latent wins on quality at every single `S` tested** (energy 6.4-7.1 vs. pixel 16.8-20.3, a
+   ~2.5-3x gap that never closes) **and saturates almost immediately** — `S=5` (6.43) is already
+   about as good as `S=50` (6.67); `S=1` (7.13) is close behind. This is the qualitative behavior
+   straight trajectories predict (few steps suffice) and is consistent with, though does not by
+   itself prove, `straightness_norm`'s "latent trajectories are less curved" reading being wrong or
+   `straightness` capturing something quality doesn't depend on much here — this experiment
+   doesn't resolve the (i) reversal, it answers a different, more directly useful question.
+2. **Pixel's quality gets monotonically *worse* as `S` increases — 16.76 → 17.19 → 17.81 → 18.90 →
+   20.32, strictly increasing across all 5 points, not noise.** This is the surprising result. The
+   original hypothesis here was "under-trained vector field, more steps integrate the wrong ODE
+   more precisely" — plausible on its own, but the convergence check below (reusing the training
+   loss curve already saved by (h), no retrain needed) complicates it: pixel's training loss
+   plateaued by ~step 1000-2000 and stayed flat through step 20000, which argues against "just
+   needed more identical steps." **A hidden-layer capacity bottleneck (below) is the better-
+   supported explanation for both this finding and the loss plateau together, though neither
+   alone proves it.**
+3. **The wallclock comparison does NOT show latent winning because it's cheaper.** This is the
+   part that didn't go the way the motivating hypothesis expected, and it's reported plainly: VAE
+   decode cost (~39-42s for `n=100`, i.e. ~400ms/image) is *independent of `S`* and completely
+   dominates latent's wallclock. This decode cost was checked against a **condition-matched**
+   encode/decode comparison (`batch_size=16`, one warmup batch excluded, `n=100` — identical
+   protocol to Week 5 (b)'s `scripts/vae_bench.py` methodology, run fresh in the same session
+   rather than reusing the original unmatched numbers), since encode and decode hadn't originally
+   been measured under the same batch size (the `n=100`-at-once decode above vs. `vae_bench.py`'s
+   `batch_size=16`) or warmup handling, and that mismatch alone could have produced a misleading
+   ratio. It didn't: matched conditions give encode 149.4ms/image, decode 378.2ms/image — **decode
+   is genuinely ~2.53x slower than encode** (`assets/encode_vs_decode_matched_conditions.json`), if
+   anything a larger gap than the original unmatched comparison suggested, not an artifact of it.
+   (The matched-run's encode number, 149.4ms, itself
+   differs somewhat from `vae_bench.py`'s originally-recorded 183.4ms under the same nominal
+   settings — ordinary run-to-run machine-load variation, the same kind Week 5 (c) already noted
+   between its own 183.4ms estimate and the actual cache run's 203.8ms; not investigated further
+   since it doesn't change which direction the encode-vs-decode comparison points.) Pixel's total
+   cost (0.12-2.20s
+   for `n=100`) is 20-300x *cheaper* than latent's (~40s) at every matched `S` in this experiment —
+   the opposite of "latent is cheaper," because sampling-step cost (where latent's 27.4x-per-step
+   advantage from (h) actually lives) is a rounding error next to the one-time VAE decode tax in
+   this small-batch (`n=100`) regime. **Latent's quality advantage holds regardless of compute
+   budget here, but not because latent is the cheaper option** — it wins on quality outright, and
+   loses on wallclock outright, in this experiment. The "matched-compute, latent wins" framing this
+   section set out to test is not what the data shows; a fairer statement is "latent produces much
+   better images than pixel at every step count and every wallclock cost measured, but paying for
+   that requires the fixed VAE-decode cost regardless of how few FM steps are used."
+
+**Caveats (required, not omitted):**
+- **The latent arm is capped by the VAE's own reconstruction ceiling (Week 5 (a): condition B
+  measured PSNR 36.18dB, not lossless).** No amount of additional FM sampling steps can push latent
+  arm quality past whatever the VAE's encode/decode round-trip itself loses — pixel space has no
+  equivalent ceiling. Some of latent's quality advantage in this table could look different at a
+  hypothetical lossless "VAE," and some of the gap that remains between latent and pixel likely
+  still reflects genuine trajectory/generation-quality differences on top of that ceiling — this
+  experiment cannot separate the two.
+- **The pixel model has 21.7x more parameters than latent's (51,711,488 vs. 2,380,288, from (h)'s
+  own table) and was trained for the identical 20000 steps.** This is not a compute-matched or
+  capacity-matched comparison of "pixel space" vs. "latent space" in the abstract — it's a
+  comparison of two specific checkpoints, one of which had a much larger optimization problem to
+  solve in the same budget. Finding 2 above is circumstantial evidence this matters, not proof.
+
+**Convergence check (Week 6 spec's "B" item) — no retrain needed, the answer was already sitting in
+a file.** `scripts/train_pixel_fm.py` doesn't save mid-training checkpoints, so the original plan
+was either a fresh ~63-minute retrain with checkpointing added, or skip it. Before doing either,
+it's worth checking what's already on disk: (h)'s pixel training run already saved
+`assets/flow_loss_pixel_res128_seed0.png`, plotting the training loss at every one of the 20000
+steps (not just a coarse checkpoint grid) — that's strictly *more* resolution on the convergence
+question than 3 checkpoints at 5000/10000/20000 would have given, for zero additional cost.
+
+![pixel FM training loss, full 20000 steps](assets/flow_loss_pixel_res128_seed0.png)
+
+Reading it directly: loss drops from ~1.28 to ~1.09 within the first ~1000-2000 steps, then sits in
+a **flat, noisy band (~1.06-1.11) for the remaining ~18000 steps** — two brief spikes (~step 15,500
+and ~19,000, up to ~1.15 and ~1.36) recover fully within a few hundred steps and don't shift the
+band. Quantified from the every-1000-step log values (the resolution actually recorded during
+training): mean loss over steps 1000-5000 is 1.0892, over steps 15000-19000 is 1.0764 — a **1.17%
+relative decrease across the last 18000 steps**, essentially flat, especially set against Phase 1
+(e)'s smoke-run latent model dropping ~8.7% in just 300 steps at the very start of training.
+
+**This complicates, rather than confirms, the "just needs more steps" story finding 2 proposed as a
+hypothesis.** If pixel training loss had still been trending down at step 20000, that would support
+"undertrained, more identical steps would likely help." A loss that plateaued 18,000 steps ago and
+never moved again argues *against* that specific mechanism — more of the same training probably
+would not have closed the gap. A more likely explanation, unchanged by anything measured this
+section but consistent with all of it: `train_pixel_fm.py` and `train_latent_fm.py` were
+deliberately given the **same `hidden_dim=512`** (per (h)'s design, to isolate `data_dim` as the
+only variable) — meaning pixel's hidden layers are a 512-wide bottleneck for **49,152-dim** data (a
+96:1 ratio), a much more severe version of the exact bottleneck Phase 1 (c) already diagnosed and
+sized up for latent's comparatively mild 1024:512 (2:1) ratio. Under-capacity (the hidden layers,
+not the parameter count, which is dominated by the input/output projections) is a better-supported
+read of this section's evidence than "insufficient step budget" — though this README does not claim
+to have proven it; a `hidden_dim`-swept retrain would be the direct test, out of scope here.
+
 ### Phase 2 selected items (not started)
 
 Per `WEEK6_LDM_SPEC.md`, the four optional Phase 2 extensions (DDPM trained on latents for an FM
