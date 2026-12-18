@@ -1,16 +1,33 @@
 # Diffusion from Scratch
 
-Denoising Diffusion Probabilistic Models (Ho et al., 2020) and Denoising
-Diffusion Implicit Models (Song et al., 2021), implemented from scratch in
-PyTorch — no `diffusers`, no `einops`. Built as a learning project to
-understand the forward/reverse diffusion process, the training objective,
-and both the stochastic (DDPM) and deterministic (DDIM) sampling procedures
-at the tensor level.
+PyTorch implementations of DDPM, DDIM, Flow Matching (Rectified Flow) and latent-space generation, written from scratch (no `diffusers` for the models) during a 6-week YBIGTA diffusion study that I co-led. Each method is checked against its paper with small, controlled experiments, and negative results are reported as they came out.
 
-Trained and evaluated on 2D toy distributions (two moons, swiss roll,
-8-gaussians) so the full pipeline stays fast to iterate on and easy to
-visualize — including things (encode/decode trajectories, per-step `pred_x0`
-estimates) that are much harder to inspect once the data is images.
+## What is implemented
+
+| Week | Topic | Main code |
+|---|---|---|
+| 1 | DDPM training and ancestral sampling | `ddpm/` |
+| 2 | DDIM sampler (eta, step count, step spacing), linear and cosine schedules | `ddpm/sampling.py`, `ddpm/schedule.py` |
+| 3-4 | Flow Matching, Reflow, path curvature metrics | `flow/`, `metrics/` |
+| 5 | Pretrained VAE latents (encoding, caching, scaling) | `vae/` |
+| 6 | Flow Matching in latent space (LDM-style), pixel vs latent comparison | `scripts/train_latent_fm.py` |
+
+Weeks 1-4 use 2D toy data (two moons, swiss roll, 8 gaussians) so every trajectory can be plotted. Weeks 5-6 use CIFAR-10 images through `stabilityai/sd-vae-ft-mse`.
+
+## Key results
+
+- **Sampler correctness:** DDIM with eta=1 and all T steps reproduces DDPM ancestral sampling (max abs difference 2.93e-4 after 1000 steps). Every later comparison builds on this check. See [Results (a)](#a-sanity-checks).
+- **Linear vs cosine schedule (negative result):** on 2D toy data, the gap between schedules is about the size of the gap between sampling seeds. See [(c)](#c-linear-vs-cosine-schedule--a-negative-result).
+- **Flow Matching vs DDIM:** Flow Matching has the lower transport cost E[||z1 - z0||^2] (0.822 vs 0.863, 3 seeds), as Rectified Flow's Theorem 3.5 predicts. See [(f)](#f-flow-matching-path-curvature-and-transport-cost).
+- **Reflow:** a single reflow round already straightens the paths (length ratio 1.855 to 1.002), and further rounds add little. A control that trains for the same extra steps without reflow separates the reflow effect from extra training. See [(h)](#h-reflow-theoretical-behavior-vs-neural-network-approximation-error).
+- **Latent setup chosen by measurement:** CIFAR-10 at its native 32x32 reconstructs poorly through the VAE (16.4 dB PSNR), so images are upsampled to 128x128 (36.2 dB). See [Week 5 (a)](#a-resolution-decision--measured-not-assumed).
+- **A corrected conclusion:** raw path straightness first suggested latent-space paths were straighter than pixel-space paths. After normalizing for dimension, the result reversed, and the README records both the error and the fix. See [Week 6 (i)](#i-phase-2-2-4-trajectory-curvature-latent-vs-pixel).
+
+## How to read this README
+
+Everything below is the full week-by-week log: roadmap, structure, every experiment with its setup, tables and caveats, and the commands to reproduce them ([Usage](#usage)).
+
+---
 
 ## Roadmap
 
